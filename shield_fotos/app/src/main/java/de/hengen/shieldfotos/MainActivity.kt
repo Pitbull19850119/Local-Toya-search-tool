@@ -8,6 +8,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,7 +74,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private val Blue = Color(0xFF4DA3FF)
-private val Bg = Color(0xFF101114)
+private val Bg = Color(0xFF1C1C1E)
+private val SideBg = Color(0xFF242426)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -190,31 +194,41 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
     }
 
     Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 20.dp)) {
+        Row(Modifier.fillMaxSize()) {
+        Sidebar(
+            selected = if (inAlbums || album != null) 1 else 0,
+            onMediathek = { album = null; showAll = true },
+            onAlben = { album = null; showAll = false },
+            onReload = { reload++ },
+            onSettings = onSettings
+        )
+        Column(Modifier.weight(1f).fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    when {
-                        items.isEmpty() -> "Hengen Fotos"
-                        album != null -> "$album · ${shown.size} Dateien"
-                        showAll -> "Alle Fotos · ${items.size} Dateien"
-                        else -> "Alben · ${albums.size}"
-                    },
-                    fontSize = 26.sp, color = Color.White, modifier = Modifier.weight(1f)
-                )
-                Button(onClick = {
-                    if (inAlbums) showAll = true else { album = null; showAll = false }
-                }) { Text(if (inAlbums) "Alle Fotos" else "Alben") }
-                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        when {
+                            album != null -> album!!.substringAfterLast('/')
+                            showAll -> "Mediathek"
+                            else -> "Alben"
+                        },
+                        fontSize = 34.sp, fontWeight = FontWeight.Bold, color = Color.White
+                    )
+                    Text(
+                        when {
+                            items.isEmpty() -> ""
+                            album != null -> "${shown.size} Objekte"
+                            showAll -> "${items.size} Objekte"
+                            else -> "${albums.size} Alben"
+                        },
+                        fontSize = 17.sp, color = Color(0xFFB0B0B5)
+                    )
+                }
                 Button(onClick = {
                     if (shown.isNotEmpty()) {
                         startSlideshow = true
                         viewer = lastFocused.coerceIn(0, shown.size - 1)
                     }
                 }) { Text("Diashow") }
-                Spacer(Modifier.width(12.dp))
-                Button(onClick = { reload++ }) { Text("Neu laden") }
-                Spacer(Modifier.width(12.dp))
-                Button(onClick = onSettings) { Text("Einstellungen") }
             }
             Spacer(Modifier.height(8.dp))
             when {
@@ -225,10 +239,10 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
                     color = Color.LightGray, fontSize = 20.sp
                 )
                 inAlbums -> LazyVerticalGrid(
-                    columns = GridCells.Adaptive(220.dp),
-                    contentPadding = PaddingValues(top = 12.dp, bottom = 48.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    columns = GridCells.Adaptive(190.dp),
+                    contentPadding = PaddingValues(top = 16.dp, bottom = 48.dp, start = 6.dp, end = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
                     itemsIndexed(albums, key = { _, a -> a.name }) { _, a ->
                         AlbumCell(cfg, a) {
@@ -241,8 +255,8 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
                     columns = GridCells.Adaptive(170.dp),
                     state = gridState,
                     contentPadding = PaddingValues(top = 8.dp, bottom = 48.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     itemsIndexed(
                         entries,
@@ -277,6 +291,7 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
                 }
             }
         }
+        }
 
         val vi = viewer
         if (vi != null && shown.isNotEmpty()) {
@@ -300,8 +315,9 @@ fun AlbumCell(cfg: Config, a: Alb, onClick: () -> Unit) {
     ) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(1f)
-                .border(if (focused) 3.dp else 0.dp, Blue)
-                .background(Color(0xFF1E2026))
+                .clip(RoundedCornerShape(12.dp))
+                .border(if (focused) 3.dp else 0.dp, Blue, RoundedCornerShape(12.dp))
+                .background(Color(0xFF2C2C2E))
         ) {
             AsyncImage(
                 model = Api.thumb(cfg, a.cover.id),
@@ -312,9 +328,47 @@ fun AlbumCell(cfg: Config, a: Alb, onClick: () -> Unit) {
         }
         Text(
             a.name.substringAfterLast('/'), color = Color.White, fontSize = 17.sp,
-            maxLines = 1, modifier = Modifier.padding(top = 6.dp)
+            fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.padding(top = 8.dp)
         )
-        Text("${a.count}", color = Color.LightGray, fontSize = 14.sp)
+        Text("${a.count} Objekte", color = Color(0xFFB0B0B5), fontSize = 14.sp)
+    }
+}
+
+@Composable
+fun SideItem(label: String, selected: Boolean, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                when {
+                    focused -> Blue
+                    selected -> Color(0xFF3A3A3D)
+                    else -> Color.Transparent
+                }
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Text(label, color = Color.White, fontSize = 19.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+    }
+}
+
+@Composable
+fun Sidebar(selected: Int, onMediathek: () -> Unit, onAlben: () -> Unit, onReload: () -> Unit, onSettings: () -> Unit) {
+    Column(
+        Modifier.width(250.dp).fillMaxSize().background(SideBg).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text("Fotos", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(start = 14.dp, top = 6.dp, bottom = 14.dp))
+        SideItem("Mediathek", selected == 0, onMediathek)
+        SideItem("Alben", selected == 1, onAlben)
+        Spacer(Modifier.height(20.dp))
+        SideItem("Neu laden", false, onReload)
+        SideItem("Einstellungen", false, onSettings)
     }
 }
 

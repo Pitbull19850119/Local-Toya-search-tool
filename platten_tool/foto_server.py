@@ -47,8 +47,12 @@ def _exif_time(path):
     return None
 
 
-def scan(opt, mount_label):
-    """Baut den Zeitindex. Bekannte Dateien (gleiche Größe + Änderungszeit) werden nicht neu gelesen."""
+WDMNT = "/mnt/wdlist"
+
+
+def scan(opt, mount_label, wd_mount=None):
+    """Baut den Zeitindex. Bekannte Dateien (gleiche Größe + Änderungszeit) werden nicht neu gelesen.
+    Quellen: Ordner auf der 5 TB; zusätzlich der WD-Ordner Fotos, solange die 5 TB dort noch nichts hat."""
     if ST["scanning"]:
         return
     ST["scanning"] = True
@@ -57,16 +61,31 @@ def scan(opt, mount_label):
         if not mount_label(opt.get("ziel_name", "Medien"), MOUNT):
             ST["fehler"] = "5-TB-Platte nicht gefunden"
             return
-        roots = opt.get("foto_ordner") or ["Fotos"]
         try:
             old = json.load(open(INDEX_FILE))
         except Exception:  # noqa: BLE001
             old = {}
         new, items, paths = {}, [], {}
-        for r in roots:
-            base = os.path.join(MOUNT, r)
-            if not os.path.isdir(base):
-                continue
+
+        def add(full, key, alb):
+            ext = os.path.splitext(full)[1].lower()
+            try:
+                stt = os.stat(full)
+            except OSError:
+                return
+            o = old.get(key)
+            if o and o[0] == int(stt.st_mtime) and o[1] == stt.st_size:
+                ts = o[2]
+            else:
+                ts = _exif_time(full) if ext in IMG else None
+                ts = ts or stt.st_mtime
+            new[key] = [int(stt.st_mtime), stt.st_size, ts]
+            pid = hashlib.sha1(key.encode()).hexdigest()[:10]
+            paths[pid] = full
+            items.append([pid, int(ts), 1 if ext in VID else 0, alb])
+
+        def walk(base, key_of, alb_of):
+            n = 0
             for dp, dns, fns in os.walk(base):
                 dns[:] = [d for d in dns if not d.startswith(".") and d.lower() not in SKIP_DIRS]
                 for fn in fns:
@@ -74,26 +93,49 @@ def scan(opt, mount_label):
                     if fn.startswith(".") or (ext not in IMG and ext not in VID):
                         continue
                     full = os.path.join(dp, fn)
-                    try:
-                        stt = os.stat(full)
-                    except OSError:
-                        continue
-                    rel = os.path.relpath(full, MOUNT)
-                    o = old.get(rel)
-                    if o and o[0] == int(stt.st_mtime) and o[1] == stt.st_size:
-                        ts = o[2]
-                    else:
-                        ts = _exif_time(full) if ext in IMG else None
-                        ts = ts or stt.st_mtime
-                    new[rel] = [int(stt.st_mtime), stt.st_size, ts]
-                    pid = hashlib.sha1(rel.encode()).hexdigest()[:10]
-                    paths[pid] = full
-                    alb = os.path.relpath(dp, MOUNT).replace(os.sep, "/")
-                    if alb.startswith("Fotos/"):
-                        alb = alb[len("Fotos/"):]
-                    elif alb == "Fotos":
-                        alb = "Ohne Album"
-                    items.append([pid, int(ts), 1 if ext in VID else 0, alb])
+                    add(full, key_of(full), alb_of(dp))
+                    n += 1
+            return n
+
+        def alb_mount(dp):
+            alb = os.path.relpath(dp, MOUNT).replace(os.sep, "/")
+            if alb.startswith("Fotos/"):
+                return alb[len("Fotos/"):]
+            return "Ohne Album" if alb == "Fotos" else alb
+
+        n_fotos = 0
+        for r in (opt.get("foto_ordner") or ["Fotos"]):
+            base = os.path.join(MOUNT, r)
+            if os.path.isdir(base):
+                c = walk(base, lambda f: os.path.relpath(f, MOUNT), alb_mount)
+                if r == "Fotos":
+                    n_fotos = c
+
+        # WD-Fotos (iCloud-Sicherung), solange die 5 TB noch keine Fotos hat
+        if wd_mount and opt.get("foto_wd", True) and n_fotos == 0:
+            wdb = os.path.join(WDMNT, opt.get("wd_ordner", "Fotos"))
+            ok = False
+            try:
+                ok = wd_mount(WDMNT, True) and os.path.isdir(wdb)
+            except Exception:  # noqa: BLE001
+                ok = False
+            if ok:
+                def alb_wd(dp):
+                    a = os.path.relpath(dp, wdb).replace(os.sep, "/")
+                    return "Ohne Album" if a == "." else a
+                walk(wdb, lambda f: "WD:" + os.path.relpath(f, WDMNT), alb_wd)
+            else:
+                # WD nicht erreichbar (z. B. nachts): bisherige WD-Einträge behalten
+                with LOCK:
+                    for it in ST["items"]:
+                        p = ST["paths"].get(it[0], "")
+                        if p.startswith(WDMNT):
+                            items.append(it)
+                            paths[it[0]] = p
+                for k, v in old.items():
+                    if k.startswith("WD:"):
+                        new[k] = v
+
         items.sort(key=lambda x: -x[1])
         with LOCK:
             ST["items"], ST["paths"] = items, paths
@@ -132,7 +174,7 @@ def _make_video_thumb(src, dst, size):
     return False
 
 
-def init(app, opt, mount_label):
+def init(app, opt, mount_label, wd_mount=None):
     """Registriert die Routen und startet den Hintergrund-Scan (alle 30 Minuten)."""
 
     @app.before_request
@@ -163,7 +205,7 @@ def init(app, opt, mount_label):
 
     @app.route("/api/foto/rescan", methods=["POST"])
     def foto_rescan():
-        threading.Thread(target=scan, args=(opt(), mount_label), daemon=True).start()
+        threading.Thread(target=scan, args=(opt(), mount_label, wd_mount), daemon=True).start()
         return {"ok": True}
 
     def cached(pid, kind, size):
@@ -202,7 +244,7 @@ def init(app, opt, mount_label):
         time.sleep(20)
         while True:
             if (opt().get("foto_token") or "").strip():
-                scan(opt(), mount_label)
+                scan(opt(), mount_label, wd_mount)
             time.sleep(1800)
 
     threading.Thread(target=loop, daemon=True).start()

@@ -839,7 +839,7 @@ def index():
 
 
 import foto_server
-foto_server.init(app, opt, mount_label)
+foto_server.init(app, opt, mount_label, wd_mount)
 threading.Thread(target=sync_scheduler, daemon=True).start()
 threading.Thread(target=hab_scheduler, daemon=True).start()
 threading.Thread(target=smb_server, daemon=True).start()
