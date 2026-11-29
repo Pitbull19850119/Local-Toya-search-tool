@@ -67,6 +67,16 @@ def scan(opt, mount_label, wd_mount=None):
             old = {}
         new, items, paths = {}, [], {}
 
+        def publish():
+            snap = sorted(items, key=lambda x: -x[1])
+            with LOCK:
+                ST["items"], ST["paths"] = snap, dict(paths)
+            try:
+                os.makedirs(os.path.dirname(INDEX_FILE), exist_ok=True)
+                json.dump({**old, **new}, open(INDEX_FILE, "w"))
+            except Exception:  # noqa: BLE001
+                pass
+
         def add(full, key, alb):
             ext = os.path.splitext(full)[1].lower()
             try:
@@ -83,6 +93,8 @@ def scan(opt, mount_label, wd_mount=None):
             pid = hashlib.sha1(key.encode()).hexdigest()[:10]
             paths[pid] = full
             items.append([pid, int(ts), 1 if ext in VID else 0, alb])
+            if len(items) % 400 == 0:
+                publish()
 
         def walk(base, key_of, alb_of):
             n = 0
@@ -110,6 +122,8 @@ def scan(opt, mount_label, wd_mount=None):
                 c = walk(base, lambda f: os.path.relpath(f, MOUNT), alb_mount)
                 if r == "Fotos":
                     n_fotos = c
+
+        publish()
 
         # WD-Fotos (iCloud-Sicherung), solange die 5 TB noch keine Fotos hat
         if wd_mount and opt.get("foto_wd", True) and n_fotos == 0:
