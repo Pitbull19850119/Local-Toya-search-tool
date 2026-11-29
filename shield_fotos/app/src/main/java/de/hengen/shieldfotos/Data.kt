@@ -68,15 +68,36 @@ class Config(ctx: Context) {
             p.edit().putBoolean("wallpaper", v).apply()
         }
 
+    var kenburns: Boolean
+        get() = p.getBoolean("kenburns", true)
+        set(v) {
+            p.edit().putBoolean("kenburns", v).apply()
+        }
+
+    var clockWeather: Boolean
+        get() = p.getBoolean("clockweather", true)
+        set(v) {
+            p.edit().putBoolean("clockweather", v).apply()
+        }
+
+    /** gemerkte Position langer Videos (ms) */
+    fun videoPos(id: String): Long = p.getLong("vpos_$id", 0L)
+    fun setVideoPos(id: String, ms: Long) {
+        p.edit().putLong("vpos_$id", ms).apply()
+    }
+    fun clearVideoPos(id: String) {
+        p.edit().remove("vpos_$id").apply()
+    }
+
     val ready: Boolean get() = url.isNotBlank() && token.isNotBlank()
 }
 
 data class Item(
     val id: String, val ts: Long, val video: Boolean, val album: String,
-    val added: Long = 0, val place: String = "", val dur: Int = 0
+    val added: Long = 0, val place: String = "", val dur: Int = 0, val hide: Boolean = false
 )
 
-data class Alb(val name: String, val count: Int, val cover: Item)
+data class Alb(val name: String, val count: Int, val cover: Item, val title: String = "")
 
 object Api {
     private val client = OkHttpClient.Builder()
@@ -96,7 +117,7 @@ object Api {
                 out.add(
                     Item(
                         a.getString(0), a.getLong(1), a.getInt(2) == 1, a.optString(3, "Fotos"),
-                        a.optLong(4, a.getLong(1)), a.optString(5, ""), a.optInt(6, 0)
+                        a.optLong(4, a.getLong(1)), a.optString(5, ""), a.optInt(6, 0), a.optInt(7, 0) == 1
                     )
                 )
             }
@@ -118,6 +139,67 @@ object Api {
             .post(okhttp3.RequestBody.create(null, ByteArray(0))).build()
         client.newCall(req).execute().use { r ->
             if (!r.isSuccessful) throw IOException("Favorit speichern fehlgeschlagen (${r.code})")
+        }
+    }
+
+    /** Dateiname, Ordner, Größe, Kamera als Textzeilen (null bei Fehler). */
+    fun meta(cfg: Config, id: String): String? {
+        val req = Request.Builder().url("${cfg.url}/api/foto/meta/$id?t=${cfg.token}").build()
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) return null
+            val o = JSONObject(r.body!!.string())
+            val lines = ArrayList<String>()
+            lines.add("Datei: " + o.optString("name"))
+            lines.add("Ordner: " + o.optString("ordner"))
+            val gr = o.optString("groesse")
+            lines.add("Größe: " + o.optDouble("mb") + " MB" + (if (gr.isNotEmpty()) " · $gr" else ""))
+            val k = o.optString("kamera")
+            if (k.isNotEmpty()) lines.add("Kamera: $k")
+            return lines.joinToString("\n")
+        }
+    }
+
+    /** In den Papierkorb verschieben. null = ok, sonst Fehlertext. */
+    fun trash(cfg: Config, id: String): String? {
+        val req = Request.Builder().url("${cfg.url}/api/foto/trash/$id?t=${cfg.token}")
+            .post(okhttp3.RequestBody.create(null, ByteArray(0))).build()
+        client.newCall(req).execute().use { r ->
+            if (r.isSuccessful) return null
+            return try {
+                JSONObject(r.body!!.string()).optString("err", "Fehler ${r.code}")
+            } catch (_: Exception) {
+                "Fehler ${r.code}"
+            }
+        }
+    }
+
+    /** Aktuelles Wetter für Merzig (open-meteo.com), z. B. „8° · bewölkt“. */
+    fun weather(): String? {
+        return try {
+            val req = Request.Builder().url(
+                "https://api.open-meteo.com/v1/forecast?latitude=49.44&longitude=6.64&current=temperature_2m,weather_code"
+            ).build()
+            client.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) return null
+                val c = JSONObject(r.body!!.string()).getJSONObject("current")
+                val code = c.getInt("weather_code")
+                val txt = when (code) {
+                    0 -> "klar"
+                    1, 2 -> "heiter"
+                    3 -> "bewölkt"
+                    45, 48 -> "Nebel"
+                    in 51..57 -> "Nieselregen"
+                    in 61..67 -> "Regen"
+                    in 71..77 -> "Schnee"
+                    in 80..82 -> "Schauer"
+                    85, 86 -> "Schneeschauer"
+                    in 95..99 -> "Gewitter"
+                    else -> ""
+                }
+                "${Math.round(c.getDouble("temperature_2m"))}° · $txt"
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -202,3 +284,5 @@ fun formatDur(sec: Int): String {
     val s = sec % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }
+
+fun yearOf(ts: Long): Int = Instant.ofEpochSecond(ts).atZone(ZoneId.systemDefault()).year

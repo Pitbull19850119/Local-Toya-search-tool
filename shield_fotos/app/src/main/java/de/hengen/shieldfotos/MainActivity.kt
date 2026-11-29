@@ -11,6 +11,10 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.animation.core.Animatable
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -177,6 +181,8 @@ fun SettingsScreen(cfg: Config, onDone: () -> Unit) {
     var tr by remember { mutableStateOf(cfg.transition) }
     var music by remember { mutableStateOf(cfg.music) }
     var wallpaper by remember { mutableStateOf(cfg.wallpaper) }
+    var kb by remember { mutableStateOf(cfg.kenburns) }
+    var cw by remember { mutableStateOf(cfg.clockWeather) }
     Column(Modifier.fillMaxSize().padding(48.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Einstellungen", fontSize = 30.sp, color = Color.White)
         OutlinedTextField(
@@ -201,6 +207,8 @@ fun SettingsScreen(cfg: Config, onDone: () -> Unit) {
         Button(onClick = { music = !music }) {
             Text("Musik in der Diashow: ${if (music) "an" else "aus"} (Ordner „Musik“ auf der 5 TB)")
         }
+        Button(onClick = { kb = !kb }) { Text("Zoom/Schwenk bei Fotos in der Diashow: ${if (kb) "an" else "aus"}") }
+        Button(onClick = { cw = !cw }) { Text("Uhr und Wetter in der Diashow: ${if (cw) "an" else "aus"}") }
         Button(onClick = { wallpaper = !wallpaper }) {
             Text("Hintergrund: ${if (wallpaper) "Farbverlauf (wechselt langsam)" else "Dunkelgrau"}")
         }
@@ -212,6 +220,8 @@ fun SettingsScreen(cfg: Config, onDone: () -> Unit) {
             cfg.transition = tr
             cfg.music = music
             cfg.wallpaper = wallpaper
+            cfg.kenburns = kb
+            cfg.clockWeather = cw
             cfg.url = url
             cfg.token = token
             cfg.intervalSec = interval
@@ -262,9 +272,14 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
     }
 
     val albums = remember(items) {
-        items.groupBy { it.album }
-            .map { (n, l) -> Alb(n, l.size, l.maxByOrNull { it.ts }!!) }
-            .sortedByDescending { it.cover.ts }
+        val raw = items.groupBy { it.album }
+        val dups = raw.keys.map { it.substringAfterLast('/') }.groupingBy { it }.eachCount()
+            .filter { it.value > 1 }.keys
+        raw.map { (n, l) ->
+            val parts = n.split('/')
+            val t = if (parts.last() in dups && parts.size > 1) parts.takeLast(2).joinToString(" · ") else parts.last()
+            Alb(n, l.size, l.maxByOrNull { it.ts }!!, t)
+        }.sortedByDescending { it.cover.ts }
     }
     val album: String? = if (sec.startsWith("album:")) sec.removePrefix("album:") else null
     val inAlbums = sec == "albums"
@@ -279,8 +294,19 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
         }
     }
 
-    fun open(list: List<Item>, idx: Int, slide: Boolean) {
-        if (list.isEmpty()) return
+    fun open(list0: List<Item>, idx0: Int, slide: Boolean) {
+        if (list0.isEmpty()) return
+        var list = list0
+        var idx = idx0.coerceIn(0, list0.size - 1)
+        if (slide) {
+            // Screenshots und ausgeschlossene Ordner (Dokumente usw.) nicht in der Diashow zeigen
+            val startId = list0[idx].id
+            val f = list0.filter { !it.hide }
+            if (f.isNotEmpty()) {
+                list = f
+                idx = f.indexOfFirst { it.id == startId }.coerceAtLeast(0)
+            }
+        }
         startSlideshow = slide
         viewerList = list
         viewer = idx.coerceIn(0, list.size - 1)
@@ -349,7 +375,7 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
                     Column(Modifier.weight(1f)) {
                         Text(
                             when {
-                                album != null -> album.substringAfterLast('/')
+                                album != null -> albums.firstOrNull { it.name == album }?.title ?: album.substringAfterLast('/')
                                 sec == "all" -> "Mediathek"
                                 sec == "fav" -> "Favoriten"
                                 sec == "recent" -> "Zuletzt hinzugefügt"
@@ -383,6 +409,23 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp).focusRequester(sf)
                     )
                     LaunchedEffect(Unit) { sf.requestFocus() }
+                }
+                if (sec == "all" && items.isNotEmpty()) {
+                    val years = remember(items) { items.map { yearOf(it.ts) }.distinct() }
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = 10.dp)
+                    ) {
+                        items(years) { y ->
+                            Button(
+                                onClick = {
+                                    val pos = entries.indexOfFirst { it is Entry.Header && it.title.endsWith(y.toString()) }
+                                    if (pos >= 0) scope.launch { gridState.scrollToItem(pos) }
+                                },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
+                            ) { Text(y.toString(), fontSize = 15.sp) }
+                        }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 when {
@@ -458,7 +501,17 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
         val vl = viewerList
         if (vi != null && vl != null && vl.isNotEmpty()) {
             Viewer(cfg, vl, tracks, favs, vi.coerceIn(0, vl.size - 1), startSlideshow,
-                onFav = { id -> toggleFav(id) }) { last ->
+                onFav = { id -> toggleFav(id) },
+                onTrash = { id ->
+                    items = items.filter { it.id != id }
+                    val nl = vl.filter { it.id != id }
+                    if (nl.isEmpty()) {
+                        viewer = null
+                        viewerList = null
+                    } else {
+                        viewerList = nl
+                    }
+                }) { last ->
                 val id = vl.getOrNull(last)?.id
                 viewer = null
                 viewerList = null
@@ -495,7 +548,7 @@ fun AlbumCell(cfg: Config, a: Alb, onLong: () -> Unit, onClick: () -> Unit) {
             )
         }
         Text(
-            a.name.substringAfterLast('/'), color = Color.White, fontSize = 17.sp,
+            a.title.ifEmpty { a.name.substringAfterLast('/') }, color = Color.White, fontSize = 17.sp,
             fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.padding(top = 8.dp)
         )
         Text("${a.count} Objekte", color = Color(0xFFB0B0B5), fontSize = 14.sp)
@@ -595,15 +648,26 @@ fun Cell(cfg: Config, item: Item, fav: Boolean, fr: FocusRequester, onFocus: () 
 @Composable
 fun Viewer(
     cfg: Config, items: List<Item>, tracks: List<String>, favs: Set<String>, startIndex: Int,
-    startSlideshow: Boolean, onFav: (String) -> Unit, onClose: (Int) -> Unit
+    startSlideshow: Boolean, onFav: (String) -> Unit, onTrash: (String) -> Unit, onClose: (Int) -> Unit
 ) {
     var index by remember { mutableStateOf(startIndex) }
     var slideshow by remember { mutableStateOf(startSlideshow) }
     var paused by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf(true) }
+    var details by remember { mutableStateOf(false) }
+    var meta by remember { mutableStateOf<String?>(null) }
+    var menu by remember { mutableStateOf(false) }
+    var trashConfirm by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
+    var vpos by remember { mutableStateOf(0L) }
+    var vdur by remember { mutableStateOf(0L) }
+    var clock by remember { mutableStateOf("") }
+    var weather by remember { mutableStateOf<String?>(null) }
+    var longFlag by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
+    val menuFocus = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
     val view = LocalView.current
     val ctx = LocalContext.current
     val item = items[index.coerceIn(0, items.size - 1)]
@@ -613,10 +677,11 @@ fun Viewer(
     DisposableEffect(musicOn) {
         var m: ExoPlayer? = null
         if (musicOn) {
+            val hour = java.time.LocalTime.now().hour
             m = ExoPlayer.Builder(ctx).build().apply {
                 setMediaItems(tracks.shuffled().map { MediaItem.fromUri(it) })
                 repeatMode = Player.REPEAT_MODE_ALL
-                volume = 0.6f
+                volume = if (hour in 7..20) 0.6f else 0.3f // abends leiser
                 prepare()
                 playWhenReady = true
             }
@@ -636,8 +701,29 @@ fun Viewer(
         view.keepScreenOn = true
         onDispose { view.keepScreenOn = false }
     }
-    BackHandler { onClose(index) }
+    BackHandler {
+        if (menu) {
+            menu = false
+            trashConfirm = false
+        } else {
+            onClose(index)
+        }
+    }
     LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(menu) {
+        if (menu) {
+            delay(100)
+            try {
+                menuFocus.requestFocus()
+            } catch (_: Exception) {
+            }
+        } else {
+            try {
+                focus.requestFocus()
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     // Automatischer Wechsel nur bei Fotos; Videos melden ihr Ende selbst.
     LaunchedEffect(index, slideshow, paused) {
@@ -646,26 +732,70 @@ fun Viewer(
             index = (index + 1) % items.size
         }
     }
-    // Datum nach dem Wechsel kurz einblenden.
-    LaunchedEffect(index, info) {
-        if (info) {
+    // Infoleiste nach dem Wechsel kurz einblenden (Details bleiben, bis man sie wegklickt).
+    LaunchedEffect(index, info, details) {
+        if (info && !details) {
             delay(4000)
             info = false
         }
     }
     LaunchedEffect(status) {
         if (status != null) {
-            delay(2000)
+            delay(2500)
             status = null
+        }
+    }
+    // Details (Dateiname, Ordner, Größe, Kamera) vom Server holen.
+    LaunchedEffect(item.id, details) {
+        meta = null
+        if (details) {
+            meta = try {
+                withContext(Dispatchers.IO) { Api.meta(cfg, item.id) }
+            } catch (_: Exception) {
+                null
+            }
         }
     }
     // Die nächsten Fotos vorladen.
     LaunchedEffect(index) {
-        for (d in 1..2) {
+        for (d in 1..3) {
             val n = items.getOrNull(index + d) ?: continue
             if (!n.video) {
                 ctx.imageLoader.enqueue(ImageRequest.Builder(ctx).data(Api.view(cfg, n.id)).build())
             }
+        }
+    }
+    // Uhr und Wetter in der Diashow
+    LaunchedEffect(slideshow) {
+        while (slideshow && cfg.clockWeather) {
+            clock = java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+            delay(15_000)
+        }
+    }
+    LaunchedEffect(slideshow) {
+        while (slideshow && cfg.clockWeather) {
+            val w = withContext(Dispatchers.IO) { Api.weather() }
+            if (w != null) weather = w
+            delay(15 * 60_000L)
+        }
+    }
+    // Videoposition: anzeigen und bei langen Videos merken
+    LaunchedEffect(player, item.id) {
+        var tick = 0
+        while (true) {
+            val p = player
+            if (p != null && item.video) {
+                vpos = p.currentPosition
+                vdur = if (p.duration > 0) p.duration else item.dur * 1000L
+                tick++
+                if (tick % 10 == 0 && vdur > 120_000 && vpos > 10_000 && vpos < vdur - 10_000) {
+                    cfg.setVideoPos(item.id, vpos)
+                }
+            } else {
+                vpos = 0
+                vdur = 0
+            }
+            delay(500)
         }
     }
 
@@ -674,6 +804,29 @@ fun Viewer(
         if (n in items.indices) {
             index = n
             info = true
+            details = false
+        }
+    }
+
+    fun seek(deltaMs: Long) {
+        val p = player ?: return
+        val d = if (p.duration > 0) p.duration else Long.MAX_VALUE
+        p.seekTo((p.currentPosition + deltaMs).coerceIn(0L, d))
+        info = true
+    }
+
+    fun centerAction() {
+        val p = player
+        if (item.video && p != null) {
+            p.playWhenReady = !p.playWhenReady
+            info = true
+        } else if (slideshow) {
+            paused = !paused
+            status = if (paused) "Pause" else "Weiter"
+        } else if (!info) {
+            info = true
+        } else {
+            details = !details
         }
     }
 
@@ -684,35 +837,53 @@ fun Viewer(
             .focusRequester(focus)
             .focusable()
             .onPreviewKeyEvent { ev ->
-                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val isCenter = ev.key == Key.DirectionCenter || ev.key == Key.Enter
+                if (isCenter) {
+                    if (ev.type == KeyEventType.KeyDown) {
+                        if (!menu && ev.nativeKeyEvent.repeatCount > 0 && !longFlag) {
+                            longFlag = true
+                            menu = true
+                        }
+                        return@onPreviewKeyEvent !menu || longFlag
+                    }
+                    if (ev.type == KeyEventType.KeyUp) {
+                        if (longFlag) {
+                            longFlag = false
+                            return@onPreviewKeyEvent true
+                        }
+                        if (menu) return@onPreviewKeyEvent false
+                        centerAction()
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
+                if (ev.type != KeyEventType.KeyDown || menu) return@onPreviewKeyEvent false
                 when (ev.key) {
-                    Key.DirectionLeft, Key.MediaPrevious -> { go(-1); true }
-                    Key.DirectionRight, Key.MediaNext -> { go(1); true }
-                    Key.DirectionUp, Key.Menu, Key.ButtonY -> {
+                    Key.DirectionLeft -> {
+                        if (item.video && vpos >= 3000) seek(-10_000) else go(-1)
+                        true
+                    }
+                    Key.DirectionRight -> {
+                        if (item.video && (vdur <= 0 || vpos < vdur - 10_000)) seek(10_000) else go(1)
+                        true
+                    }
+                    Key.MediaPrevious, Key.PageUp -> { go(-1); true }
+                    Key.MediaNext, Key.PageDown -> { go(1); true }
+                    Key.DirectionUp, Key.ButtonY -> {
                         status = if (item.id in favs) "Favorit entfernt" else "♥ Favorit"
                         onFav(item.id)
                         true
                     }
+                    Key.Menu -> { menu = true; true }
                     Key.DirectionDown -> {
                         slideshow = !slideshow
                         paused = false
                         status = if (slideshow) "Diashow an" else "Diashow aus"
                         true
                     }
-                    Key.DirectionCenter, Key.Enter, Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
-                        val p = player
-                        if (item.video && p != null) {
-                            p.playWhenReady = !p.playWhenReady
-                        } else if (slideshow) {
-                            paused = !paused
-                            status = if (paused) "Pause" else "Weiter"
-                        } else {
-                            info = !info
-                        }
-                        true
-                    }
-                    Key.MediaFastForward -> { player?.seekForward(); true }
-                    Key.MediaRewind -> { player?.seekBack(); true }
+                    Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> { centerAction(); true }
+                    Key.MediaFastForward -> { seek(30_000); true }
+                    Key.MediaRewind -> { seek(-30_000); true }
                     else -> false
                 }
             }
@@ -736,26 +907,66 @@ fun Viewer(
             if (cur.video) {
                 VideoPage(
                     url = Api.file(cfg, cur.id),
+                    startMs = cfg.videoPos(cur.id),
                     onPlayer = { player = it },
-                    onEnded = { if (slideshow) index = (index + 1) % items.size }
+                    onEnded = {
+                        cfg.clearVideoPos(cur.id)
+                        if (slideshow) index = (index + 1) % items.size
+                    }
                 )
             } else {
+                val sc = remember(cur.id) { Animatable(1f) }
+                LaunchedEffect(cur.id, slideshow) {
+                    if (slideshow && cfg.kenburns) {
+                        sc.animateTo(
+                            1.08f,
+                            tween(cfg.intervalSec * 1000 + 1500, easing = androidx.compose.animation.core.LinearEasing)
+                        )
+                    } else {
+                        sc.snapTo(1f)
+                    }
+                }
                 AsyncImage(
                     model = ImageRequest.Builder(ctx).data(Api.view(cfg, cur.id)).build(),
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        scaleX = sc.value
+                        scaleY = sc.value
+                    }
                 )
             }
         }
 
-        if (info || status != null) {
+        // Uhr und Wetter oben rechts, nur in der Diashow
+        if (slideshow && cfg.clockWeather && clock.isNotEmpty()) {
+            Text(
+                clock + (weather?.let { "  ·  $it" } ?: ""),
+                color = Color.White, fontSize = 22.sp,
+                modifier = Modifier.align(Alignment.TopEnd).padding(28.dp)
+                    .background(Color(0x66000000)).padding(horizontal = 14.dp, vertical = 6.dp)
+            )
+        }
+
+        if (info || status != null || details) {
             Box(
                 Modifier.align(Alignment.BottomStart).fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
                     .padding(32.dp)
             ) {
                 Column {
+                    if (item.video && vdur > 0) {
+                        Box(Modifier.fillMaxWidth().height(6.dp).background(Color(0x55FFFFFF))) {
+                            Box(
+                                Modifier.fillMaxWidth((vpos.toFloat() / vdur).coerceIn(0f, 1f))
+                                    .height(6.dp).background(Blue)
+                            )
+                        }
+                        Text(
+                            formatDur((vpos / 1000).toInt()) + " / " + formatDur((vdur / 1000).toInt()),
+                            color = Color.White, fontSize = 18.sp, modifier = Modifier.padding(vertical = 6.dp)
+                        )
+                    }
                     Text(
                         (if (item.id in favs) "♥ " else "") + formatDate(item.ts),
                         color = Color.White, fontSize = 22.sp
@@ -765,7 +976,10 @@ fun Viewer(
                         item.album.substringAfterLast('/').ifBlank { null }
                     ).joinToString(" · ")
                     if (sub.isNotEmpty()) Text(sub, color = Color(0xFFD0D0D5), fontSize = 17.sp)
-                    if (item.video && item.dur > 0) Text("Video · " + formatDur(item.dur), color = Color(0xFFD0D0D5), fontSize = 17.sp)
+                    if (details) {
+                        Text(meta ?: "Lade Details …", color = Color(0xFFD0D0D5), fontSize = 16.sp,
+                            modifier = Modifier.padding(top = 4.dp))
+                    }
                     Text(
                         "${index + 1} / ${items.size}" + (status?.let { " · $it" } ?: if (slideshow) " · Diashow" else ""),
                         color = Color.LightGray, fontSize = 16.sp
@@ -773,11 +987,50 @@ fun Viewer(
                 }
             }
         }
+
+        // Menü (OK lange drücken oder Menü-Taste): Favorit, Details, Papierkorb
+        if (menu) {
+            Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) {
+                Column(
+                    Modifier.background(Color(0xEE2C2C2E)).padding(28.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Button(
+                        onClick = { onFav(item.id); menu = false },
+                        modifier = Modifier.focusRequester(menuFocus)
+                    ) { Text(if (item.id in favs) "Favorit entfernen" else "♥ Favorit") }
+                    Button(onClick = { details = true; info = true; menu = false }) { Text("Details anzeigen") }
+                    Button(onClick = {
+                        if (!trashConfirm) {
+                            trashConfirm = true
+                        } else {
+                            val id = item.id
+                            menu = false
+                            trashConfirm = false
+                            scope.launch {
+                                val err = withContext(Dispatchers.IO) {
+                                    try {
+                                        Api.trash(cfg, id)
+                                    } catch (e: Exception) {
+                                        e.message ?: "Fehler"
+                                    }
+                                }
+                                if (err == null) {
+                                    onTrash(id)
+                                } else {
+                                    status = err
+                                }
+                            }
+                        }
+                    }) { Text(if (trashConfirm) "Wirklich in den Papierkorb? (OK = ja)" else "In den Papierkorb") }
+                }
+            }
+        }
     }
 }
 
 @Composable
-fun VideoPage(url: String, onPlayer: (ExoPlayer?) -> Unit, onEnded: () -> Unit) {
+fun VideoPage(url: String, startMs: Long, onPlayer: (ExoPlayer?) -> Unit, onEnded: () -> Unit) {
     val ctx = LocalContext.current
     val exo = remember(url) {
         ExoPlayer.Builder(ctx)
@@ -789,10 +1042,11 @@ fun VideoPage(url: String, onPlayer: (ExoPlayer?) -> Unit, onEnded: () -> Unit) 
                     .build()
             )
             .build().apply {
-            setMediaItem(MediaItem.fromUri(url))
-            prepare()
-            playWhenReady = true
-        }
+                setMediaItem(MediaItem.fromUri(url))
+                if (startMs > 0) seekTo(startMs)
+                prepare()
+                playWhenReady = true
+            }
     }
     DisposableEffect(exo) {
         onPlayer(exo)

@@ -36,3 +36,11 @@ Optional: Datei `app/src/main/assets/defaults.properties` mit `url=` und `token=
 - **Bildschirmschoner:** Shield-Einstellungen → Gerät → Bildschirmschoner → „Hengen Fotos".
 - **Start per Link (Home Assistant):** `hengenfotos://slideshow?mode=random|fav|memories|recent|album&album=Name`
   z. B. `remote.turn_on` mit `activity: "hengenfotos://slideshow?mode=random"`.
+
+## 0.10: Neu
+- Albumnamen gekürzt (nur letzter Ordner, bei Doppelten "Eltern · Name")
+- Jahres-Schnellwahl in "Alle Fotos"
+- Video: Pfeile links/rechts = ∓10 s, Fortschrittsbalken, Position wird bei langen Videos gemerkt
+- OK = Details (Dateiname, Ordner, Größe, Kamera); OK lange drücken / Menü = Favorit, Details, Papierkorb
+- Diashow: Zoom/Schwenk, Uhr + Wetter, abends leisere Musik, Screenshots/Dokumente werden übersprungen
+- Papierkorb: Dateien auf der 5-TB-Platte wandern nach _Papierkorb/Fotos-App, nach 30 Tagen gelöscht (WD: nur lesbar)

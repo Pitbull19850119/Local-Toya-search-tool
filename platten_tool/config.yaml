@@ -1,5 +1,5 @@
 name: "Platten-Werkzeug"
-version: "0.9.4"
+version: "0.10.0"
 slug: "platten_tool"
 description: "Festplatten: formatieren (nur nach Bestätigung), 1:1 kopieren, nächtlicher Abgleich WD → 5 TB (Fotos, Privat)"
 url: "https://github.com/Pitbull19850119/Local-Toya-search-tool"
@@ -35,6 +35,8 @@ ports:
 ports_description:
   445/tcp: "SMB-Freigabe der 5-TB-Platte (nur Heimnetz)"
   8120/tcp: "Foto-Server für die Shield-App (nur Heimnetz, Token nötig)"
+backup_exclude:
+  - "/data/fotocache"
 options:
   sync_aktiv: false
   sync_uhrzeit: 5
@@ -58,6 +60,9 @@ options:
     - "WD-Kopie"
   musik_ordner:
     - "Musik"
+  diashow_ausschluss:
+    - "/UPA/"
+    - "/Dokumente/"
 schema:
   sync_aktiv: bool
   sync_uhrzeit: "int(0,23)"
@@ -78,4 +83,6 @@ schema:
   foto_ordner:
     - str
   musik_ordner:
+    - str
+  diashow_ausschluss:
     - str

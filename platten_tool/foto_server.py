@@ -23,11 +23,13 @@ IMG = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif", ".tif
 VID = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".3gp", ".mts", ".m2ts", ".webm"}
 SKIP_DIRS = {"_papierkorb", "@eadir", ".trickplay", "lost+found", "$recycle.bin"}
 MOUNT = "/mnt/fotosrv"
-CACHE = "/data/fotocache"
+CACHE = os.path.join(MOUNT, ".fotocache", "img")
+OLD_CACHE = "/data/fotocache"
 INDEX_FILE = "/data/foto_index.json"
 
 AUD = {".mp3", ".m4a", ".aac", ".flac", ".ogg", ".wav", ".opus"}
 MUS = {"items": [], "paths": {}}
+HIDE = set()
 CELLS = {}
 GEO = {}
 FAV = set()
@@ -111,6 +113,8 @@ def scan(opt, mount_label, wd_mount=None):
 
         seen = set()
         dedupe = opt.get("foto_dedupe", True)
+        excl = opt.get("diashow_ausschluss") or []
+        HIDE.clear()
 
         def add(full, key, alb):
             ext = os.path.splitext(full)[1].lower()
@@ -132,6 +136,10 @@ def scan(opt, mount_label, wd_mount=None):
                 seen.add(dk)
             new[key] = [int(stt.st_mtime), stt.st_size, ts, lat, lon]
             pid = hashlib.sha1(key.encode()).hexdigest()[:10]
+            low = full.lower()
+            if (ext == ".png" or "screenshot" in low or "bildschirmfoto" in low
+                    or any(x.lower() in low for x in excl)):
+                HIDE.add(pid)
             paths[pid] = full
             if lat is not None:
                 CELLS[pid] = _cell(lat, lon)
@@ -315,6 +323,7 @@ def musik_laden(opt, mount_label, anzahl=25, max_mb=12):
 
 # ---------------------------------------------------------------- Favoriten, Orte, schnelle Videos
 FAV_FILE = "/data/foto_fav.json"
+TRASH_LOG = "/data/foto_trash.json"
 GEO_FILE = "/data/foto_geo.json"
 FS_DIR = os.path.join(MOUNT, ".fotocache", "fs")
 FS_CAP = 150 * 1024 ** 3
@@ -399,6 +408,22 @@ def remux_one(pid, src):
         except OSError:
             pass
     return False
+
+
+def purge_trash(days=30):
+    tdir = os.path.join(MOUNT, "_Papierkorb", "Fotos-App")
+    if not os.path.isdir(tdir):
+        return
+    log = _load_json(TRASH_LOG, {})
+    for fn in os.listdir(tdir):
+        p = os.path.join(tdir, fn)
+        try:
+            if time.time() - os.path.getmtime(p) > days * 86400:
+                os.remove(p)
+                log.pop(fn, None)
+        except OSError:
+            pass
+    _save_json(TRASH_LOG, log)
 
 
 def remux_worker():
@@ -567,7 +592,7 @@ def init(app, opt, mount_label, wd_mount=None):
     def foto_index():
         with LOCK:
             items = ST["items"]
-        out = [it + [GEO.get(CELLS.get(it[0], ""), ""), DUR.get(it[0], 0)] for it in items]
+        out = [it + [GEO.get(CELLS.get(it[0], ""), ""), DUR.get(it[0], 0), 1 if it[0] in HIDE else 0] for it in items]
         return jsonify({"count": len(out), "scanning": ST["scanning"], "last": ST["last"], "items": out})
 
     @app.route("/api/foto/fav")
@@ -662,6 +687,43 @@ def init(app, opt, mount_label, wd_mount=None):
             out["probe"] = str(ex)
         return jsonify(out)
 
+    @app.route("/api/foto/meta/<pid>")
+    def foto_meta(pid):
+        src = path_of(pid)
+        out = {"name": os.path.basename(src), "ordner": os.path.dirname(src).replace(MOUNT, "").replace(WDMNT, "WD"),
+               "mb": round(os.path.getsize(src) / 1048576, 1)}
+        try:
+            with Image.open(src) as im:
+                out["groesse"] = f"{im.width} x {im.height}"
+                ex = im.getexif()
+                kam = " ".join(x for x in (str(ex.get(0x010F, "")).strip(), str(ex.get(0x0110, "")).strip()) if x)
+                if kam:
+                    out["kamera"] = kam
+        except Exception:  # noqa: BLE001
+            pass
+        return jsonify(out)
+
+    @app.route("/api/foto/trash/<pid>", methods=["POST"])
+    def foto_trash(pid):
+        src = path_of(pid)
+        if not src.startswith(MOUNT + "/"):
+            return {"ok": False, "err": "Liegt auf der WD (nur lesbar) – Löschen nur auf der 5-TB-Platte möglich"}, 409
+        tdir = os.path.join(MOUNT, "_Papierkorb", "Fotos-App")
+        os.makedirs(tdir, exist_ok=True)
+        dst = os.path.join(tdir, f"{int(time.time())}_{os.path.basename(src)}")
+        try:
+            os.rename(src, dst)
+        except OSError as ex:
+            return {"ok": False, "err": f"Verschieben nicht möglich: {ex}"}, 500
+        log = _load_json(TRASH_LOG, {})
+        log[os.path.basename(dst)] = src
+        _save_json(TRASH_LOG, log)
+        with LOCK:
+            ST["items"] = [it for it in ST["items"] if it[0] != pid]
+            ST["paths"].pop(pid, None)
+        FAV.discard(pid)
+        return {"ok": True}
+
     @app.route("/api/foto/prepare/<pid>", methods=["POST"])
     def foto_prepare(pid):
         src = path_of(pid)
@@ -703,6 +765,12 @@ def init(app, opt, mount_label, wd_mount=None):
                 time.sleep(pause)
         threading.Thread(target=run, daemon=True).start()
 
+    try:
+        import shutil
+        shutil.rmtree(OLD_CACHE, ignore_errors=True)  # alter Cache lag in /data und blähte die HA-Sicherung auf
+    except Exception:  # noqa: BLE001
+        pass
+    forever(lambda: purge_trash(30), 6 * 3600)
     forever(probe_durations, 60)   # Videolängen laufend nachtragen (auch während des Scans)
     forever(pregen_thumbs, 300)    # Vorschaubilder laufend vorab erzeugen
     threading.Thread(target=remux_worker, daemon=True).start()

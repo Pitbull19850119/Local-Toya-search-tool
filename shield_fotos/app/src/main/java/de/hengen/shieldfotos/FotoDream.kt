@@ -47,7 +47,7 @@ class FotoDream : DreamService() {
         if (!cfg.ready) return
         thread {
             try {
-                ids = Api.fetchIndex(cfg).filter { !it.video }.map { it.id }.shuffled()
+                ids = Api.fetchIndex(cfg).filter { !it.video && !it.hide }.map { it.id }.shuffled()
             } catch (_: Exception) {
                 ids = emptyList()
             }
