@@ -1,5 +1,5 @@
 name: "Platten-Werkzeug"
-version: "0.7.2"
+version: "0.8.0"
 slug: "platten_tool"
 description: "Festplatten: formatieren (nur nach Bestätigung), 1:1 kopieren, nächtlicher Abgleich WD → 5 TB (Fotos, Privat)"
 url: "https://github.com/Pitbull19850119/Local-Toya-search-tool"
@@ -31,8 +31,10 @@ map:
 homeassistant_api: true
 ports:
   445/tcp: 445
+  8120/tcp: 8120
 ports_description:
   445/tcp: "SMB-Freigabe der 5-TB-Platte (nur Heimnetz)"
+  8120/tcp: "Foto-Server für die Shield-App (nur Heimnetz, Token nötig)"
 options:
   sync_aktiv: false
   sync_uhrzeit: 5
@@ -50,6 +52,10 @@ options:
   smb_aktiv: false
   smb_user: "mike"
   smb_password: ""
+  foto_token: ""
+  foto_ordner:
+    - "Fotos"
+    - "WD-Kopie"
 schema:
   sync_aktiv: bool
   sync_uhrzeit: "int(0,23)"
@@ -66,3 +72,6 @@ schema:
   smb_aktiv: bool
   smb_user: str
   smb_password: password
+  foto_token: password?
+  foto_ordner:
+    - str

@@ -838,7 +838,9 @@ def index():
     return "<pre>" + json.dumps(api_disks(), indent=2) + "</pre>"
 
 
+import foto_server
+foto_server.init(app, opt, mount_label)
 threading.Thread(target=sync_scheduler, daemon=True).start()
 threading.Thread(target=hab_scheduler, daemon=True).start()
 threading.Thread(target=smb_server, daemon=True).start()
-waitress.serve(app, host="0.0.0.0", port=8120)
+waitress.serve(app, host="0.0.0.0", port=8120, threads=16)
