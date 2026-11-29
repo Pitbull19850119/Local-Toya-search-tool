@@ -427,6 +427,13 @@ def remux_videos():
         used = sum(os.path.getsize(os.path.join(FS_DIR, f)) for f in os.listdir(FS_DIR))
         with LOCK:
             vids = [(it[0], ST["paths"].get(it[0])) for it in ST["items"] if it[2] == 1]
+        def _sz(x):
+            try:
+                return os.path.getsize(x[1])
+            except Exception:  # noqa: BLE001
+                return 0
+
+        vids.sort(key=_sz, reverse=True)  # die größten (längsten) Videos zuerst
         for pid, src in vids:
             if not src or not os.path.isfile(src) or used > FS_CAP:
                 continue
