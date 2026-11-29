@@ -359,8 +359,69 @@ def _remux_path(pid):
     return os.path.join(FS_DIR, pid + ".mp4")
 
 
+REMUX_Q = []
+REMUX_LOCK = threading.Lock()
+REMUX_ACTIVE = {"pid": None}
+
+
+def remux_one(pid, src):
+    """Verlustfrei mit +faststart umpacken (AVI: nach H.264/AAC umwandeln). True, wenn fertig."""
+    dst = _remux_path(pid)
+    if os.path.exists(dst):
+        return True
+    if os.path.exists(dst + ".fail"):
+        return False
+    ext = os.path.splitext(src)[1].lower()
+    os.makedirs(FS_DIR, exist_ok=True)
+    REMUX_ACTIVE["pid"] = pid
+    try:
+        if ext in (".avi", ".wmv", ".mpg", ".mpeg", ".flv"):
+            cmd = ["nice", "-n", "10", "ffmpeg", "-v", "error", "-y", "-i", src, "-c:v", "libx264",
+                   "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-movflags", "+faststart",
+                   "-f", "mp4", dst + ".tmp"]
+        else:
+            cmd = ["nice", "-n", "10", "ffmpeg", "-v", "error", "-y", "-i", src, "-c", "copy",
+                   "-movflags", "+faststart", "-f", "mp4", dst + ".tmp"]
+        r = subprocess.run(cmd, capture_output=True, timeout=4 * 3600)
+        if r.returncode == 0 and os.path.exists(dst + ".tmp"):
+            os.replace(dst + ".tmp", dst)
+            return True
+        open(dst + ".fail", "w").write((r.stderr or b"")[-500:].decode("utf8", "ignore"))
+    except Exception as ex:  # noqa: BLE001
+        try:
+            open(dst + ".fail", "w").write(str(ex))
+        except OSError:
+            pass
+    finally:
+        REMUX_ACTIVE["pid"] = None
+        try:
+            os.remove(dst + ".tmp")
+        except OSError:
+            pass
+    return False
+
+
+def remux_worker():
+    """Arbeitet zuerst angeforderte Videos ab (REMUX_Q), sonst nichts; der Rest kommt über remux_videos()."""
+    while True:
+        item = None
+        with REMUX_LOCK:
+            if REMUX_Q:
+                item = REMUX_Q.pop(0)
+        if item:
+            remux_one(*item)
+        else:
+            time.sleep(2)
+
+
+def request_remux(pid, src):
+    with REMUX_LOCK:
+        if not any(q[0] == pid for q in REMUX_Q) and REMUX_ACTIVE["pid"] != pid:
+            REMUX_Q.insert(0, (pid, src))
+
+
 def remux_videos():
-    """Große Videos mit moov-Atom am Ende starten über HTTP langsam. Hier: verlustfreies Umpacken mit +faststart."""
+    """Alle großen Videos im Hintergrund umpacken (moov-Atom nach vorn), höchstens FS_CAP Platz."""
     try:
         os.makedirs(FS_DIR, exist_ok=True)
         used = sum(os.path.getsize(os.path.join(FS_DIR, f)) for f in os.listdir(FS_DIR))
@@ -371,22 +432,14 @@ def remux_videos():
                 continue
             ext = os.path.splitext(src)[1].lower()
             dst = _remux_path(pid)
-            if ext not in (".mp4", ".mov", ".m4v") or os.path.exists(dst) or os.path.exists(dst + ".fail"):
+            if ext not in (".mp4", ".mov", ".m4v", ".avi") or os.path.exists(dst) or os.path.exists(dst + ".fail"):
                 continue
             if os.path.getsize(src) < 40 * 1024 * 1024:
                 continue
-            r = subprocess.run(["nice", "-n", "19", "ffmpeg", "-v", "error", "-y", "-i", src, "-c", "copy",
-                                "-movflags", "+faststart", "-f", "mp4", dst + ".tmp"],
-                               capture_output=True, timeout=1800)
-            if r.returncode == 0 and os.path.exists(dst + ".tmp"):
-                os.replace(dst + ".tmp", dst)
+            while REMUX_ACTIVE["pid"] or REMUX_Q:
+                time.sleep(3)
+            if remux_one(pid, src):
                 used += os.path.getsize(dst)
-            else:
-                open(dst + ".fail", "w").close()
-                try:
-                    os.remove(dst + ".tmp")
-                except OSError:
-                    pass
     except Exception:  # noqa: BLE001
         pass
 
@@ -517,12 +570,38 @@ def init(app, opt, mount_label, wd_mount=None):
             abort(404)
         return cached(pid, "v", 2560)
 
+    @app.route("/api/foto/info/<pid>")
+    def foto_info(pid):
+        src = path_of(pid)
+        fs = _remux_path(pid)
+        out = {"pfad": src, "mb": round(os.path.getsize(src) / 1048576, 1),
+               "umgepackt": os.path.isfile(fs), "fehler": "", "arbeitet": REMUX_ACTIVE["pid"] == pid,
+               "warteschlange": len(REMUX_Q)}
+        if os.path.exists(fs + ".fail"):
+            out["fehler"] = open(fs + ".fail").read()[-300:]
+        try:
+            r = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                                "format=duration,format_name:stream=codec_name,codec_type,width,height,r_frame_rate",
+                                "-of", "json", src], capture_output=True, timeout=60)
+            out["probe"] = json.loads(r.stdout or b"{}")
+        except Exception as ex:  # noqa: BLE001
+            out["probe"] = str(ex)
+        return jsonify(out)
+
+    @app.route("/api/foto/prepare/<pid>", methods=["POST"])
+    def foto_prepare(pid):
+        src = path_of(pid)
+        request_remux(pid, src)
+        return {"ok": True}
+
     @app.route("/api/foto/file/<pid>")
     def foto_file(pid):
         src = path_of(pid)
         fs = _remux_path(pid)
         if os.path.splitext(src)[1].lower() in VID and os.path.isfile(fs):
             return send_file(fs, mimetype="video/mp4", conditional=True, max_age=3600)
+        if os.path.splitext(src)[1].lower() in VID and os.path.getsize(src) > 40 * 1024 * 1024:
+            request_remux(pid, src)  # nächstes Mal schnell
         return send_file(src, conditional=True, max_age=3600)
 
     FAV.update(_load_json(FAV_FILE, []))
@@ -538,4 +617,5 @@ def init(app, opt, mount_label, wd_mount=None):
                 remux_videos()
             time.sleep(1800)
 
+    threading.Thread(target=remux_worker, daemon=True).start()
     threading.Thread(target=loop, daemon=True).start()
