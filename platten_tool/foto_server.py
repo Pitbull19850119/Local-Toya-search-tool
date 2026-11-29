@@ -688,15 +688,22 @@ def init(app, opt, mount_label, wd_mount=None):
             if (opt().get("foto_token") or "").strip():
                 scan_music(opt(), mount_label)
                 scan(opt(), mount_label, wd_mount)
-                if not JOBS.get("dur"):
-                    JOBS["dur"] = True
-                    threading.Thread(target=probe_durations, daemon=True).start()
-                if not JOBS.get("thumbs"):
-                    JOBS["thumbs"] = True
-                    threading.Thread(target=pregen_thumbs, daemon=True).start()
                 geocode_missing()
                 remux_videos()
             time.sleep(1800)
 
+    def forever(fn, pause):
+        def run():
+            time.sleep(30)
+            while True:
+                try:
+                    fn()
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(pause)
+        threading.Thread(target=run, daemon=True).start()
+
+    forever(probe_durations, 60)   # Videolängen laufend nachtragen (auch während des Scans)
+    forever(pregen_thumbs, 300)    # Vorschaubilder laufend vorab erzeugen
     threading.Thread(target=remux_worker, daemon=True).start()
     threading.Thread(target=loop, daemon=True).start()
