@@ -1,0 +1,448 @@
+package de.hengen.shieldfotos
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.ImageRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+private val Blue = Color(0xFF4DA3FF)
+private val Bg = Color(0xFF101114)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val cfg = Config(this)
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                Surface(modifier = Modifier.fillMaxSize(), color = Bg) {
+                    App(cfg)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun App(cfg: Config) {
+    var ready by remember { mutableStateOf(cfg.ready) }
+    var showSettings by remember { mutableStateOf(false) }
+    if (!ready || showSettings) {
+        SettingsScreen(cfg) {
+            ready = cfg.ready
+            showSettings = false
+        }
+    } else {
+        Library(cfg) { showSettings = true }
+    }
+}
+
+@Composable
+fun SettingsScreen(cfg: Config, onDone: () -> Unit) {
+    var url by remember { mutableStateOf(cfg.url) }
+    var token by remember { mutableStateOf(cfg.token) }
+    var interval by remember { mutableStateOf(cfg.intervalSec) }
+    val options = listOf(3, 5, 6, 8, 12, 20)
+    Column(Modifier.fillMaxSize().padding(48.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("Einstellungen", fontSize = 30.sp, color = Color.White)
+        OutlinedTextField(
+            value = url, onValueChange = { url = it }, singleLine = true,
+            label = { Text("Server-Adresse (z. B. http://192.168.0.216:8120)") },
+            modifier = Modifier.fillMaxWidth(0.7f)
+        )
+        OutlinedTextField(
+            value = token, onValueChange = { token = it }, singleLine = true,
+            label = { Text("Foto-Token") },
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(0.7f)
+        )
+        Button(onClick = {
+            val i = options.indexOf(interval)
+            interval = options[(i + 1) % options.size]
+        }) { Text("Diashow: $interval Sekunden pro Foto (OK = ändern)") }
+        Button(onClick = {
+            cfg.url = url
+            cfg.token = token
+            cfg.intervalSec = interval
+            onDone()
+        }) { Text("Speichern") }
+    }
+}
+
+@Composable
+fun Library(cfg: Config, onSettings: () -> Unit) {
+    var items by remember { mutableStateOf<List<Item>>(emptyList()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var reload by remember { mutableStateOf(0) }
+    var viewer by remember { mutableStateOf<Int?>(null) }
+    var startSlideshow by remember { mutableStateOf(false) }
+    var lastFocused by remember { mutableStateOf(0) }
+
+    LaunchedEffect(reload) {
+        loading = true
+        error = null
+        try {
+            items = withContext(Dispatchers.IO) { Api.fetchIndex(cfg) }
+        } catch (e: Exception) {
+            error = e.message ?: "Unbekannter Fehler"
+        }
+        loading = false
+    }
+
+    val entries = remember(items) { buildEntries(items) }
+    val gridState = rememberLazyGridState()
+    val requesters = remember { HashMap<Int, FocusRequester>() }
+    var restoreIndex by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(restoreIndex) {
+        val idx = restoreIndex ?: return@LaunchedEffect
+        val pos = entries.indexOfFirst { it is Entry.Photo && it.index == idx }
+        if (pos >= 0) {
+            gridState.scrollToItem(pos)
+            delay(150)
+            try {
+                requesters[idx]?.requestFocus()
+            } catch (_: Exception) {
+            }
+        }
+        restoreIndex = null
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (items.isEmpty()) "Hengen Fotos" else "Hengen Fotos · ${items.size} Dateien",
+                    fontSize = 26.sp, color = Color.White, modifier = Modifier.weight(1f)
+                )
+                Button(onClick = {
+                    if (items.isNotEmpty()) {
+                        startSlideshow = true
+                        viewer = lastFocused.coerceIn(0, items.size - 1)
+                    }
+                }) { Text("Diashow") }
+                Spacer(Modifier.width(12.dp))
+                Button(onClick = { reload++ }) { Text("Neu laden") }
+                Spacer(Modifier.width(12.dp))
+                Button(onClick = onSettings) { Text("Einstellungen") }
+            }
+            Spacer(Modifier.height(8.dp))
+            when {
+                loading -> Text("Lade Fotoliste …", color = Color.LightGray, fontSize = 20.sp)
+                error != null -> Text("Fehler: $error", color = Color(0xFFFF8A80), fontSize = 20.sp)
+                items.isEmpty() -> Text(
+                    "Keine Fotos gefunden. Der Server liest die Platte evtl. noch ein – bitte gleich „Neu laden“.",
+                    color = Color.LightGray, fontSize = 20.sp
+                )
+                else -> LazyVerticalGrid(
+                    columns = GridCells.Adaptive(170.dp),
+                    state = gridState,
+                    contentPadding = PaddingValues(top = 8.dp, bottom = 48.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    itemsIndexed(
+                        entries,
+                        key = { _, e ->
+                            when (e) {
+                                is Entry.Header -> "h" + e.title
+                                is Entry.Photo -> e.item.id
+                            }
+                        },
+                        span = { _, e ->
+                            if (e is Entry.Header) GridItemSpan(maxLineSpan) else GridItemSpan(1)
+                        }
+                    ) { _, e ->
+                        when (e) {
+                            is Entry.Header -> Text(
+                                e.title.replaceFirstChar { c -> c.uppercase() },
+                                fontSize = 22.sp, color = Color.White,
+                                modifier = Modifier.padding(top = 18.dp, bottom = 6.dp)
+                            )
+                            is Entry.Photo -> {
+                                val fr = remember(e.item.id) { FocusRequester() }
+                                requesters[e.index] = fr
+                                Cell(cfg, e.item, fr,
+                                    onFocus = { lastFocused = e.index },
+                                    onClick = {
+                                        startSlideshow = false
+                                        viewer = e.index
+                                    })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val vi = viewer
+        if (vi != null && items.isNotEmpty()) {
+            Viewer(cfg, items, vi, startSlideshow) { last ->
+                viewer = null
+                lastFocused = last
+                restoreIndex = last
+            }
+        }
+    }
+}
+
+@Composable
+fun Cell(cfg: Config, item: Item, fr: FocusRequester, onFocus: () -> Unit, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        Modifier
+            .aspectRatio(1f)
+            .focusRequester(fr)
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) onFocus()
+            }
+            .scale(if (focused) 1.06f else 1f)
+            .border(if (focused) 3.dp else 0.dp, Blue)
+            .clickable(onClick = onClick)
+            .background(Color(0xFF1E2026))
+    ) {
+        AsyncImage(
+            model = Api.thumb(cfg, item.id),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        if (item.video) {
+            Text(
+                "▶", color = Color.White, fontSize = 18.sp,
+                modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)
+                    .background(Color(0x99000000)).padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun Viewer(cfg: Config, items: List<Item>, startIndex: Int, startSlideshow: Boolean, onClose: (Int) -> Unit) {
+    var index by remember { mutableStateOf(startIndex) }
+    var slideshow by remember { mutableStateOf(startSlideshow) }
+    var paused by remember { mutableStateOf(false) }
+    var info by remember { mutableStateOf(true) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var player by remember { mutableStateOf<ExoPlayer?>(null) }
+    val focus = remember { FocusRequester() }
+    val view = LocalView.current
+    val ctx = LocalContext.current
+    val item = items[index.coerceIn(0, items.size - 1)]
+
+    DisposableEffect(Unit) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+    BackHandler { onClose(index) }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+
+    // Automatischer Wechsel nur bei Fotos; Videos melden ihr Ende selbst.
+    LaunchedEffect(index, slideshow, paused) {
+        if (slideshow && !paused && !item.video) {
+            delay(cfg.intervalSec * 1000L)
+            index = (index + 1) % items.size
+        }
+    }
+    // Datum nach dem Wechsel kurz einblenden.
+    LaunchedEffect(index, info) {
+        if (info) {
+            delay(4000)
+            info = false
+        }
+    }
+    LaunchedEffect(status) {
+        if (status != null) {
+            delay(2000)
+            status = null
+        }
+    }
+    // Die nächsten Fotos vorladen.
+    LaunchedEffect(index) {
+        for (d in 1..2) {
+            val n = items.getOrNull(index + d) ?: continue
+            if (!n.video) {
+                ctx.imageLoader.enqueue(ImageRequest.Builder(ctx).data(Api.view(cfg, n.id)).build())
+            }
+        }
+    }
+
+    fun go(delta: Int) {
+        val n = index + delta
+        if (n in items.indices) {
+            index = n
+            info = true
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .focusRequester(focus)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (ev.key) {
+                    Key.DirectionLeft, Key.MediaPrevious -> { go(-1); true }
+                    Key.DirectionRight, Key.MediaNext -> { go(1); true }
+                    Key.DirectionUp -> { info = !info; true }
+                    Key.DirectionDown -> {
+                        slideshow = !slideshow
+                        paused = false
+                        status = if (slideshow) "Diashow an" else "Diashow aus"
+                        true
+                    }
+                    Key.DirectionCenter, Key.Enter, Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
+                        val p = player
+                        if (item.video && p != null) {
+                            p.playWhenReady = !p.playWhenReady
+                        } else if (slideshow) {
+                            paused = !paused
+                            status = if (paused) "Pause" else "Weiter"
+                        } else {
+                            info = !info
+                        }
+                        true
+                    }
+                    Key.MediaFastForward -> { player?.seekForward(); true }
+                    Key.MediaRewind -> { player?.seekBack(); true }
+                    else -> false
+                }
+            }
+    ) {
+        key(item.id) {
+            if (item.video) {
+                VideoPage(
+                    url = Api.file(cfg, item.id),
+                    onPlayer = { player = it },
+                    onEnded = { if (slideshow) index = (index + 1) % items.size }
+                )
+            } else {
+                AsyncImage(
+                    model = ImageRequest.Builder(ctx).data(Api.view(cfg, item.id)).crossfade(true).build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        if (info || status != null) {
+            Box(
+                Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
+                    .padding(32.dp)
+            ) {
+                Column {
+                    Text(formatDate(item.ts), color = Color.White, fontSize = 22.sp)
+                    Text(
+                        "${index + 1} / ${items.size}" + (status?.let { " · $it" } ?: if (slideshow) " · Diashow" else ""),
+                        color = Color.LightGray, fontSize = 16.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun VideoPage(url: String, onPlayer: (ExoPlayer?) -> Unit, onEnded: () -> Unit) {
+    val ctx = LocalContext.current
+    val exo = remember(url) {
+        ExoPlayer.Builder(ctx).build().apply {
+            setMediaItem(MediaItem.fromUri(url))
+            prepare()
+            playWhenReady = true
+        }
+    }
+    DisposableEffect(exo) {
+        onPlayer(exo)
+        val l = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED) onEnded()
+            }
+        }
+        exo.addListener(l)
+        onDispose {
+            exo.removeListener(l)
+            onPlayer(null)
+            exo.release()
+        }
+    }
+    AndroidView(
+        factory = { c ->
+            PlayerView(c).apply {
+                useController = false
+                this.player = exo
+            }
+        },
+        modifier = Modifier.fillMaxSize()
+    )
+}

@@ -1,0 +1,20 @@
+# Hengen Fotos – Android-TV-App für die Shield
+
+Zeigt alle Fotos und Videos der 5-TB-Platte (über den Foto-Server im Platten-Werkzeug) als Kacheln nach Monat,
+mit Vollbild, Video-Wiedergabe und Diashow.
+
+## Bauen und installieren (einmalig, am Mac)
+1. Android Studio öffnen → *Open* → diesen Ordner `shield_fotos` wählen. Beim ersten Öffnen lädt Android Studio alles nach (Gradle-Sync, ein paar Minuten).
+2. Shield: *Einstellungen → Geräteeinstellungen → Info → Build* 7x antippen (Entwickleroptionen), dann *Entwickleroptionen → USB-Debugging / Netzwerk-Debugging* einschalten. Die IP der Shield steht unter *Info → Status*.
+3. Terminal am Mac: `adb connect <IP-der-Shield>:5555` (die Shield fragt nach Erlaubnis → „Immer zulassen").
+4. In Android Studio oben die Shield als Gerät wählen und auf ▶ (Run) klicken. Die App „Hengen Fotos" erscheint dann auf der Shield-Startseite.
+
+## Bedienung (Fernbedienung)
+- Kacheln: Pfeiltasten wählen, **OK** öffnet im Vollbild. Oben: *Diashow*, *Neu laden*, *Einstellungen*.
+- Vollbild: **links/rechts** vorheriges/nächstes, **hoch** Datum ein/aus, **runter** Diashow an/aus,
+  **OK** Pause/Weiter (bei Video: Play/Pause), **Zurück** schließt.
+- Diashow: Fotos nach der eingestellten Zeit (Einstellungen), Videos spielen bis zum Ende, danach geht es weiter.
+
+## Einstellungen
+Server-Adresse `http://192.168.0.216:8120` und der Foto-Token (steht in den Optionen des Platten-Werkzeugs, `foto_token`).
+Optional: Datei `app/src/main/assets/defaults.properties` mit `url=` und `token=` vorbelegen (nicht ins Git einchecken).
