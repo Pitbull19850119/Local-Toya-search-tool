@@ -18,3 +18,11 @@ mit Vollbild, Video-Wiedergabe und Diashow.
 ## Einstellungen
 Server-Adresse `http://192.168.0.216:8120` und der Foto-Token (steht in den Optionen des Platten-Werkzeugs, `foto_token`).
 Optional: Datei `app/src/main/assets/defaults.properties` mit `url=` und `token=` vorbelegen (nicht ins Git einchecken).
+
+## Diashow, Übergänge, Musik, Hintergrund
+
+- Diashow eines einzelnen Albums: Album-Kachel mit OK **lange drücken** (oder Album öffnen und „Diashow").
+- Übergang (Überblenden, Schieben, Zoom, Zufällig, Hart) und Musik an/aus: Einstellungen.
+- Musik: Audiodateien (mp3, m4a, flac …) in den Ordner `Musik` auf der 5 TB legen (Freigabe „Medien" am Lenovo). Sie laufen gemischt während der Diashow und pausieren bei Videos.
+- Hintergrund: Standard ist der Shield-Hintergrund mit dunklem Schleier; in den Einstellungen auf Dunkelgrau umstellbar.
+- Videos puffern bis zu 3 Minuten bzw. 160 MB voraus.

@@ -1,5 +1,5 @@
 name: "Platten-Werkzeug"
-version: "0.8.3"
+version: "0.8.4"
 slug: "platten_tool"
 description: "Festplatten: formatieren (nur nach Bestätigung), 1:1 kopieren, nächtlicher Abgleich WD → 5 TB (Fotos, Privat)"
 url: "https://github.com/Pitbull19850119/Local-Toya-search-tool"
@@ -56,6 +56,8 @@ options:
   foto_ordner:
     - "Fotos"
     - "WD-Kopie"
+  musik_ordner:
+    - "Musik"
 schema:
   sync_aktiv: bool
   sync_uhrzeit: "int(0,23)"
@@ -75,3 +77,4 @@ schema:
   foto_token: password?
   foto_ordner:
     - str
+  musik_ordner: list(str)?

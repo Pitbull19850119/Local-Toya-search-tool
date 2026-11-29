@@ -26,6 +26,8 @@ MOUNT = "/mnt/fotosrv"
 CACHE = "/data/fotocache"
 INDEX_FILE = "/data/foto_index.json"
 
+AUD = {".mp3", ".m4a", ".aac", ".flac", ".ogg", ".wav", ".opus"}
+MUS = {"items": [], "paths": {}}
 ST = {"scanning": False, "items": [], "paths": {}, "last": None, "fehler": ""}
 LOCK = threading.Lock()
 
@@ -162,6 +164,28 @@ def scan(opt, mount_label, wd_mount=None):
         ST["scanning"] = False
 
 
+def scan_music(opt, mount_label):
+    """Musik für die Diashow: Audiodateien aus den Ordnern musik_ordner (Standard: Musik) auf der 5 TB."""
+    try:
+        if not mount_label(opt.get("ziel_name", "Medien"), MOUNT):
+            return
+        items, paths = [], {}
+        for r in (opt.get("musik_ordner") or ["Musik"]):
+            base = os.path.join(MOUNT, r)
+            for dp, dns, fns in os.walk(base):
+                dns[:] = [d for d in dns if not d.startswith(".") and d.lower() not in SKIP_DIRS]
+                for fn in fns:
+                    if fn.startswith(".") or os.path.splitext(fn)[1].lower() not in AUD:
+                        continue
+                    full = os.path.join(dp, fn)
+                    pid = hashlib.sha1(("m:" + full).encode()).hexdigest()[:10]
+                    paths[pid] = full
+                    items.append([pid, os.path.splitext(fn)[0]])
+        MUS["items"], MUS["paths"] = items, paths
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _thumb_path(pid, kind):
     os.makedirs(os.path.join(CACHE, kind), exist_ok=True)
     return os.path.join(CACHE, kind, pid + ".jpg")
@@ -213,13 +237,26 @@ def init(app, opt, mount_label, wd_mount=None):
             items = ST["items"]
         return jsonify({"count": len(items), "scanning": ST["scanning"], "last": ST["last"], "items": items})
 
+    @app.route("/api/foto/music")
+    def foto_music():
+        return jsonify({"count": len(MUS["items"]), "items": MUS["items"]})
+
+    @app.route("/api/foto/song/<pid>")
+    def foto_song(pid):
+        p = MUS["paths"].get(pid)
+        if not p or not os.path.isfile(p):
+            abort(404)
+        return send_file(p, conditional=True, max_age=3600)
+
     @app.route("/api/foto/status")
     def foto_status():
-        return {"scanning": ST["scanning"], "count": len(ST["items"]), "last": ST["last"], "fehler": ST["fehler"]}
+        return {"scanning": ST["scanning"], "count": len(ST["items"]), "last": ST["last"], "fehler": ST["fehler"],
+                "musik": len(MUS["items"])}
 
     @app.route("/api/foto/rescan", methods=["POST"])
     def foto_rescan():
         threading.Thread(target=scan, args=(opt(), mount_label, wd_mount), daemon=True).start()
+        threading.Thread(target=scan_music, args=(opt(), mount_label), daemon=True).start()
         return {"ok": True}
 
     def cached(pid, kind, size):
@@ -258,6 +295,7 @@ def init(app, opt, mount_label, wd_mount=None):
         time.sleep(20)
         while True:
             if (opt().get("foto_token") or "").strip():
+                scan_music(opt(), mount_label)
                 scan(opt(), mount_label, wd_mount)
             time.sleep(1800)
 

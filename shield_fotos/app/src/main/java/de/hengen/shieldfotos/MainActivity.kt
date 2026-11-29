@@ -4,6 +4,20 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.ExperimentalAnimationApi
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -75,7 +89,7 @@ import kotlinx.coroutines.withContext
 
 private val Blue = Color(0xFF4DA3FF)
 private val Bg = Color(0xFF1C1C1E)
-private val SideBg = Color(0xFF242426)
+private val SideBg = Color(0xCC242426)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -83,9 +97,7 @@ class MainActivity : ComponentActivity() {
         val cfg = Config(this)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                Surface(modifier = Modifier.fillMaxSize(), color = Bg) {
-                    App(cfg)
-                }
+                App(cfg)
             }
         }
     }
@@ -95,13 +107,20 @@ class MainActivity : ComponentActivity() {
 fun App(cfg: Config) {
     var ready by remember { mutableStateOf(cfg.ready) }
     var showSettings by remember { mutableStateOf(false) }
-    if (!ready || showSettings) {
-        SettingsScreen(cfg) {
-            ready = cfg.ready
-            showSettings = false
+    var wall by remember { mutableStateOf(cfg.wallpaper) }
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = if (wall) Color(0xB31C1C1E) else Bg
+    ) {
+        if (!ready || showSettings) {
+            SettingsScreen(cfg) {
+                ready = cfg.ready
+                wall = cfg.wallpaper
+                showSettings = false
+            }
+        } else {
+            Library(cfg) { showSettings = true }
         }
-    } else {
-        Library(cfg) { showSettings = true }
     }
 }
 
@@ -111,6 +130,10 @@ fun SettingsScreen(cfg: Config, onDone: () -> Unit) {
     var token by remember { mutableStateOf(cfg.token) }
     var interval by remember { mutableStateOf(cfg.intervalSec) }
     val options = listOf(3, 5, 6, 8, 12, 20)
+    val trans = listOf("fade" to "Überblenden", "slide" to "Schieben", "zoom" to "Zoom", "random" to "Zufällig", "none" to "Hart schneiden")
+    var tr by remember { mutableStateOf(cfg.transition) }
+    var music by remember { mutableStateOf(cfg.music) }
+    var wallpaper by remember { mutableStateOf(cfg.wallpaper) }
     Column(Modifier.fillMaxSize().padding(48.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Einstellungen", fontSize = 30.sp, color = Color.White)
         OutlinedTextField(
@@ -129,6 +152,19 @@ fun SettingsScreen(cfg: Config, onDone: () -> Unit) {
             interval = options[(i + 1) % options.size]
         }) { Text("Diashow: $interval Sekunden pro Foto (OK = ändern)") }
         Button(onClick = {
+            val i = trans.indexOfFirst { it.first == tr }
+            tr = trans[(i + 1) % trans.size].first
+        }) { Text("Übergang: ${trans.first { it.first == tr }.second} (OK = ändern)") }
+        Button(onClick = { music = !music }) {
+            Text("Musik in der Diashow: ${if (music) "an" else "aus"} (Ordner „Musik“ auf der 5 TB)")
+        }
+        Button(onClick = { wallpaper = !wallpaper }) {
+            Text("Hintergrund: ${if (wallpaper) "Shield-Hintergrund" else "Dunkelgrau"}")
+        }
+        Button(onClick = {
+            cfg.transition = tr
+            cfg.music = music
+            cfg.wallpaper = wallpaper
             cfg.url = url
             cfg.token = token
             cfg.intervalSec = interval
@@ -174,6 +210,14 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
         album = null
         showAll = false
     }
+    var tracks by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(reload) {
+        tracks = try {
+            withContext(Dispatchers.IO) { Api.fetchMusic(cfg) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
     val entries = remember(shown) { buildEntries(shown) }
     val gridState = rememberLazyGridState()
     val requesters = remember { HashMap<Int, FocusRequester>() }
@@ -218,7 +262,7 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
                             items.isEmpty() -> ""
                             album != null -> "${shown.size} Objekte"
                             showAll -> "${items.size} Objekte"
-                            else -> "${albums.size} Alben"
+                            else -> "${albums.size} Alben · OK lange drücken = Diashow dieses Albums"
                         },
                         fontSize = 17.sp, color = Color(0xFFB0B0B5)
                     )
@@ -245,7 +289,12 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
                     itemsIndexed(albums, key = { _, a -> a.name }) { _, a ->
-                        AlbumCell(cfg, a) {
+                        AlbumCell(cfg, a, onLong = {
+                            lastFocused = 0
+                            album = a.name
+                            startSlideshow = true
+                            viewer = 0
+                        }) {
                             lastFocused = 0
                             album = a.name
                         }
@@ -295,7 +344,7 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
 
         val vi = viewer
         if (vi != null && shown.isNotEmpty()) {
-            Viewer(cfg, shown, vi.coerceIn(0, shown.size - 1), startSlideshow) { last ->
+            Viewer(cfg, shown, tracks, vi.coerceIn(0, shown.size - 1), startSlideshow) { last ->
                 viewer = null
                 lastFocused = last
                 restoreIndex = last
@@ -304,14 +353,15 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun AlbumCell(cfg: Config, a: Alb, onClick: () -> Unit) {
+fun AlbumCell(cfg: Config, a: Alb, onLong: () -> Unit, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Column(
         Modifier
             .onFocusChanged { focused = it.isFocused }
             .scale(if (focused) 1.05f else 1f)
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLong)
     ) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(1f)
@@ -404,8 +454,9 @@ fun Cell(cfg: Config, item: Item, fr: FocusRequester, onFocus: () -> Unit, onCli
     }
 }
 
+@OptIn(ExperimentalAnimationApi::class)
 @Composable
-fun Viewer(cfg: Config, items: List<Item>, startIndex: Int, startSlideshow: Boolean, onClose: (Int) -> Unit) {
+fun Viewer(cfg: Config, items: List<Item>, tracks: List<String>, startIndex: Int, startSlideshow: Boolean, onClose: (Int) -> Unit) {
     var index by remember { mutableStateOf(startIndex) }
     var slideshow by remember { mutableStateOf(startSlideshow) }
     var paused by remember { mutableStateOf(false) }
@@ -416,6 +467,30 @@ fun Viewer(cfg: Config, items: List<Item>, startIndex: Int, startSlideshow: Bool
     val view = LocalView.current
     val ctx = LocalContext.current
     val item = items[index.coerceIn(0, items.size - 1)]
+
+    val music = remember { mutableStateOf<ExoPlayer?>(null) }
+    val musicOn = slideshow && cfg.music && tracks.isNotEmpty()
+    DisposableEffect(musicOn) {
+        var m: ExoPlayer? = null
+        if (musicOn) {
+            m = ExoPlayer.Builder(ctx).build().apply {
+                setMediaItems(tracks.shuffled().map { MediaItem.fromUri(it) })
+                repeatMode = Player.REPEAT_MODE_ALL
+                volume = 0.6f
+                prepare()
+                playWhenReady = true
+            }
+            music.value = m
+        }
+        onDispose {
+            m?.release()
+            music.value = null
+        }
+    }
+    // Musik pausiert bei Videos (Videoton) und bei Pause.
+    LaunchedEffect(item.video, music.value, paused) {
+        music.value?.playWhenReady = !item.video && !paused
+    }
 
     DisposableEffect(Unit) {
         view.keepScreenOn = true
@@ -498,16 +573,31 @@ fun Viewer(cfg: Config, items: List<Item>, startIndex: Int, startSlideshow: Bool
                 }
             }
     ) {
-        key(item.id) {
-            if (item.video) {
+        AnimatedContent(
+            targetState = item,
+            transitionSpec = {
+                val t = if (cfg.transition == "random") listOf("fade", "slide", "zoom").random() else cfg.transition
+                when (t) {
+                    "none" -> EnterTransition.None togetherWith ExitTransition.None
+                    "slide" -> (slideInHorizontally(tween(700)) { it } + fadeIn(tween(700))) togetherWith
+                        (slideOutHorizontally(tween(700)) { -it } + fadeOut(tween(700)))
+                    "zoom" -> (fadeIn(tween(1000)) + scaleIn(tween(1000), initialScale = 0.88f)) togetherWith
+                        fadeOut(tween(1000))
+                    else -> fadeIn(tween(1000)) togetherWith fadeOut(tween(1000))
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+            label = "slide"
+        ) { cur ->
+            if (cur.video) {
                 VideoPage(
-                    url = Api.file(cfg, item.id),
+                    url = Api.file(cfg, cur.id),
                     onPlayer = { player = it },
                     onEnded = { if (slideshow) index = (index + 1) % items.size }
                 )
             } else {
                 AsyncImage(
-                    model = ImageRequest.Builder(ctx).data(Api.view(cfg, item.id)).crossfade(true).build(),
+                    model = ImageRequest.Builder(ctx).data(Api.view(cfg, cur.id)).build(),
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
@@ -537,7 +627,15 @@ fun Viewer(cfg: Config, items: List<Item>, startIndex: Int, startSlideshow: Bool
 fun VideoPage(url: String, onPlayer: (ExoPlayer?) -> Unit, onEnded: () -> Unit) {
     val ctx = LocalContext.current
     val exo = remember(url) {
-        ExoPlayer.Builder(ctx).build().apply {
+        ExoPlayer.Builder(ctx)
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(30_000, 180_000, 1_500, 4_000)
+                    .setTargetBufferBytes(160 * 1024 * 1024)
+                    .setPrioritizeTimeOverSizeThresholds(false)
+                    .build()
+            )
+            .build().apply {
             setMediaItem(MediaItem.fromUri(url))
             prepare()
             playWhenReady = true

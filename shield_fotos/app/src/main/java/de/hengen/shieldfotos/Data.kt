@@ -41,6 +41,26 @@ class Config(ctx: Context) {
             p.edit().putInt("interval", v).apply()
         }
 
+    /** fade, slide, zoom, random, none */
+    var transition: String
+        get() = p.getString("transition", "fade") ?: "fade"
+        set(v) {
+            p.edit().putString("transition", v).apply()
+        }
+
+    var music: Boolean
+        get() = p.getBoolean("music", true)
+        set(v) {
+            p.edit().putBoolean("music", v).apply()
+        }
+
+    /** true = Shield-Hintergrund durchscheinen lassen */
+    var wallpaper: Boolean
+        get() = p.getBoolean("wallpaper", true)
+        set(v) {
+            p.edit().putBoolean("wallpaper", v).apply()
+        }
+
     val ready: Boolean get() = url.isNotBlank() && token.isNotBlank()
 }
 
@@ -66,6 +86,18 @@ object Api {
                 out.add(Item(a.getString(0), a.getLong(1), a.getInt(2) == 1, a.optString(3, "Fotos")))
             }
             return out
+        }
+    }
+
+    /** Musik-URLs für die Diashow (leer, wenn auf dem Server kein Musik-Ordner existiert). */
+    fun fetchMusic(cfg: Config): List<String> {
+        val req = Request.Builder().url("${cfg.url}/api/foto/music?t=${cfg.token}").build()
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) return emptyList()
+            val arr = JSONObject(r.body!!.string()).getJSONArray("items")
+            return (0 until arr.length()).map {
+                "${cfg.url}/api/foto/song/${arr.getJSONArray(it).getString(0)}?t=${cfg.token}"
+            }
         }
     }
 
