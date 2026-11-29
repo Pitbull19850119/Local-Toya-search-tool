@@ -410,8 +410,8 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
                     )
                     LaunchedEffect(Unit) { sf.requestFocus() }
                 }
-                if (sec == "all" && items.isNotEmpty()) {
-                    val years = remember(items) { items.map { yearOf(it.ts) }.distinct() }
+                if ((sec == "all" || album != null) && shown.isNotEmpty()) {
+                    val years = remember(shown) { shown.map { yearOf(it.ts) }.distinct() }
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(top = 10.dp)
