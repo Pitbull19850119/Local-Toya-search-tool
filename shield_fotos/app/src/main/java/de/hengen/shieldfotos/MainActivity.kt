@@ -105,7 +105,7 @@ class MainActivity : ComponentActivity() {
         if (d.scheme == "hengenfotos") Launch.req = d.toString()
     }
 
-    override fun onNewIntent(intent: Intent?) {
+    override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handle(intent)
     }
