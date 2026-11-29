@@ -28,11 +28,33 @@ INDEX_FILE = "/data/foto_index.json"
 
 AUD = {".mp3", ".m4a", ".aac", ".flac", ".ogg", ".wav", ".opus"}
 MUS = {"items": [], "paths": {}}
+CELLS = {}
+GEO = {}
+FAV = set()
 ST = {"scanning": False, "items": [], "paths": {}, "last": None, "fehler": ""}
 LOCK = threading.Lock()
 
 
-def _exif_time(path):
+def _gps(ex):
+    try:
+        g = ex.get_ifd(0x8825)
+        if not g or 2 not in g or 4 not in g:
+            return None
+
+        def deg(v):
+            return float(v[0]) + float(v[1]) / 60 + float(v[2]) / 3600
+
+        lat = deg(g[2]) * (-1 if str(g.get(1, "N")).upper().startswith("S") else 1)
+        lon = deg(g[4]) * (-1 if str(g.get(3, "E")).upper().startswith("W") else 1)
+        if abs(lat) < 0.001 and abs(lon) < 0.001:
+            return None
+        return lat, lon
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _exif_info(path):
+    """(Aufnahmezeit oder None, (lat, lon) oder None)"""
     try:
         with Image.open(path) as im:
             ex = im.getexif()
@@ -42,11 +64,19 @@ def _exif_time(path):
             except Exception:  # noqa: BLE001
                 pass
             val = val or ex.get(0x9003) or ex.get(0x0132)
+            ts = None
             if val:
-                return datetime.strptime(str(val)[:19], "%Y:%m:%d %H:%M:%S").timestamp()
+                try:
+                    ts = datetime.strptime(str(val)[:19], "%Y:%m:%d %H:%M:%S").timestamp()
+                except Exception:  # noqa: BLE001
+                    ts = None
+            return ts, _gps(ex)
     except Exception:  # noqa: BLE001
-        pass
-    return None
+        return None, None
+
+
+def _cell(lat, lon):
+    return f"{round(lat, 1)},{round(lon, 1)}"
 
 
 WDMNT = "/mnt/wdlist"
@@ -79,6 +109,9 @@ def scan(opt, mount_label, wd_mount=None):
             except Exception:  # noqa: BLE001
                 pass
 
+        seen = set()
+        dedupe = opt.get("foto_dedupe", True)
+
         def add(full, key, alb):
             ext = os.path.splitext(full)[1].lower()
             try:
@@ -86,15 +119,23 @@ def scan(opt, mount_label, wd_mount=None):
             except OSError:
                 return
             o = old.get(key)
-            if o and o[0] == int(stt.st_mtime) and o[1] == stt.st_size:
-                ts = o[2]
+            if o and o[0] == int(stt.st_mtime) and o[1] == stt.st_size and len(o) >= 5:
+                ts, lat, lon = o[2], o[3], o[4]
             else:
-                ts = _exif_time(full) if ext in IMG else None
+                ts, gps = _exif_info(full) if ext in IMG else (None, None)
                 ts = ts or stt.st_mtime
-            new[key] = [int(stt.st_mtime), stt.st_size, ts]
+                lat, lon = gps if gps else (None, None)
+            if dedupe:
+                dk = (stt.st_size, int(ts))
+                if dk in seen:
+                    return
+                seen.add(dk)
+            new[key] = [int(stt.st_mtime), stt.st_size, ts, lat, lon]
             pid = hashlib.sha1(key.encode()).hexdigest()[:10]
             paths[pid] = full
-            items.append([pid, int(ts), 1 if ext in VID else 0, alb])
+            if lat is not None:
+                CELLS[pid] = _cell(lat, lon)
+            items.append([pid, int(ts), 1 if ext in VID else 0, alb, int(stt.st_mtime)])
             if len(items) % 400 == 0:
                 publish()
 
@@ -117,13 +158,12 @@ def scan(opt, mount_label, wd_mount=None):
                 return alb[len("Fotos/"):]
             return "Ohne Album" if alb == "Fotos" else alb
 
+        roots = opt.get("foto_ordner") or ["Fotos"]
         n_fotos = 0
-        for r in (opt.get("foto_ordner") or ["Fotos"]):
+        for r in roots:
             base = os.path.join(MOUNT, r)
-            if os.path.isdir(base):
-                c = walk(base, lambda f: os.path.relpath(f, MOUNT), alb_mount)
-                if r == "Fotos":
-                    n_fotos = c
+            if r == "Fotos" and os.path.isdir(base):
+                n_fotos = walk(base, lambda f: os.path.relpath(f, MOUNT), alb_mount)
 
         publish()
 
@@ -151,6 +191,12 @@ def scan(opt, mount_label, wd_mount=None):
                 for k, v in old.items():
                     if k.startswith("WD:"):
                         new[k] = v
+
+        # übrige Ordner (z. B. WD-Kopie) zuletzt, damit bei Duplikaten die benannten Alben gewinnen
+        for r in roots:
+            base = os.path.join(MOUNT, r)
+            if r != "Fotos" and os.path.isdir(base):
+                walk(base, lambda f: os.path.relpath(f, MOUNT), alb_mount)
 
         items.sort(key=lambda x: -x[1])
         with LOCK:
@@ -267,6 +313,84 @@ def musik_laden(opt, mount_label, anzahl=25, max_mb=12):
         MLOAD["state"] = "idle"
 
 
+# ---------------------------------------------------------------- Favoriten, Orte, schnelle Videos
+FAV_FILE = "/data/foto_fav.json"
+GEO_FILE = "/data/foto_geo.json"
+FS_DIR = os.path.join(MOUNT, ".fotocache", "fs")
+FS_CAP = 150 * 1024 ** 3
+
+
+def _load_json(path, default):
+    try:
+        return json.load(open(path))
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def _save_json(path, obj):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        json.dump(obj, open(path, "w"), ensure_ascii=False)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def geocode_missing():
+    """Ortsnamen für Fotos mit GPS (Raster ~11 km) über OpenStreetMap/Nominatim, höchstens 1 Anfrage pro Sekunde."""
+    import urllib.request
+    todo = sorted({c for c in CELLS.values() if c not in GEO})[:300]
+    for c in todo:
+        lat, lon = c.split(",")
+        url = (f"https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=10&accept-language=de"
+               f"&lat={lat}&lon={lon}")
+        try:
+            rq = urllib.request.Request(url, headers={"User-Agent": "Hengen-Fotos/1.0 (privat, Heimnetz)"})
+            a = json.load(urllib.request.urlopen(rq, timeout=20)).get("address", {})
+            name = (a.get("city") or a.get("town") or a.get("village") or a.get("municipality")
+                    or a.get("county") or a.get("state") or "")
+            GEO[c] = (name + ", " if name else "") + a.get("country", "")
+        except Exception:  # noqa: BLE001
+            break  # offline / gesperrt: beim nächsten Durchlauf weiter
+        time.sleep(1.2)
+    _save_json(GEO_FILE, GEO)
+
+
+def _remux_path(pid):
+    return os.path.join(FS_DIR, pid + ".mp4")
+
+
+def remux_videos():
+    """Große Videos mit moov-Atom am Ende starten über HTTP langsam. Hier: verlustfreies Umpacken mit +faststart."""
+    try:
+        os.makedirs(FS_DIR, exist_ok=True)
+        used = sum(os.path.getsize(os.path.join(FS_DIR, f)) for f in os.listdir(FS_DIR))
+        with LOCK:
+            vids = [(it[0], ST["paths"].get(it[0])) for it in ST["items"] if it[2] == 1]
+        for pid, src in vids:
+            if not src or not os.path.isfile(src) or used > FS_CAP:
+                continue
+            ext = os.path.splitext(src)[1].lower()
+            dst = _remux_path(pid)
+            if ext not in (".mp4", ".mov", ".m4v") or os.path.exists(dst) or os.path.exists(dst + ".fail"):
+                continue
+            if os.path.getsize(src) < 40 * 1024 * 1024:
+                continue
+            r = subprocess.run(["nice", "-n", "19", "ffmpeg", "-v", "error", "-y", "-i", src, "-c", "copy",
+                                "-movflags", "+faststart", "-f", "mp4", dst + ".tmp"],
+                               capture_output=True, timeout=1800)
+            if r.returncode == 0 and os.path.exists(dst + ".tmp"):
+                os.replace(dst + ".tmp", dst)
+                used += os.path.getsize(dst)
+            else:
+                open(dst + ".fail", "w").close()
+                try:
+                    os.remove(dst + ".tmp")
+                except OSError:
+                    pass
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _thumb_path(pid, kind):
     os.makedirs(os.path.join(CACHE, kind), exist_ok=True)
     return os.path.join(CACHE, kind, pid + ".jpg")
@@ -316,7 +440,21 @@ def init(app, opt, mount_label, wd_mount=None):
     def foto_index():
         with LOCK:
             items = ST["items"]
-        return jsonify({"count": len(items), "scanning": ST["scanning"], "last": ST["last"], "items": items})
+        out = [it + [GEO.get(CELLS.get(it[0], ""), "")] for it in items]
+        return jsonify({"count": len(out), "scanning": ST["scanning"], "last": ST["last"], "items": out})
+
+    @app.route("/api/foto/fav")
+    def foto_fav():
+        return jsonify({"ids": sorted(FAV)})
+
+    @app.route("/api/foto/fav/<pid>", methods=["POST"])
+    def foto_fav_toggle(pid):
+        if pid in FAV:
+            FAV.discard(pid)
+        else:
+            FAV.add(pid)
+        _save_json(FAV_FILE, sorted(FAV))
+        return jsonify({"fav": pid in FAV})
 
     @app.route("/api/foto/music")
     def foto_music():
@@ -381,7 +519,14 @@ def init(app, opt, mount_label, wd_mount=None):
 
     @app.route("/api/foto/file/<pid>")
     def foto_file(pid):
-        return send_file(path_of(pid), conditional=True, max_age=3600)
+        src = path_of(pid)
+        fs = _remux_path(pid)
+        if os.path.splitext(src)[1].lower() in VID and os.path.isfile(fs):
+            return send_file(fs, mimetype="video/mp4", conditional=True, max_age=3600)
+        return send_file(src, conditional=True, max_age=3600)
+
+    FAV.update(_load_json(FAV_FILE, []))
+    GEO.update(_load_json(GEO_FILE, {}))
 
     def loop():
         time.sleep(20)
@@ -389,6 +534,8 @@ def init(app, opt, mount_label, wd_mount=None):
             if (opt().get("foto_token") or "").strip():
                 scan_music(opt(), mount_label)
                 scan(opt(), mount_label, wd_mount)
+                geocode_missing()
+                remux_videos()
             time.sleep(1800)
 
     threading.Thread(target=loop, daemon=True).start()
