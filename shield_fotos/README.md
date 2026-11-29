@@ -24,7 +24,7 @@ Optional: Datei `app/src/main/assets/defaults.properties` mit `url=` und `token=
 - Diashow eines einzelnen Albums: Album-Kachel mit OK **lange drücken** (oder Album öffnen und „Diashow").
 - Übergang (Überblenden, Schieben, Zoom, Zufällig, Hart) und Musik an/aus: Einstellungen.
 - Musik: Audiodateien (mp3, m4a, flac …) in den Ordner `Musik` auf der 5 TB legen (Freigabe „Medien" am Lenovo). Sie laufen gemischt während der Diashow und pausieren bei Videos.
-- Hintergrund: Standard ist der Shield-Hintergrund mit dunklem Schleier; in den Einstellungen auf Dunkelgrau umstellbar.
+- Hintergrund: Standard ist ein dunkler Farbverlauf, der sehr langsam die Farbe wechselt (wie ein Glass-Launcher); in den Einstellungen auf Dunkelgrau umstellbar.
 - Videos puffern bis zu 3 Minuten bzw. 160 MB voraus.
 
 ## Weitere Funktionen

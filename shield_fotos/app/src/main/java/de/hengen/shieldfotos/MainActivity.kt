@@ -5,6 +5,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -127,18 +133,36 @@ fun App(cfg: Config) {
     var ready by remember { mutableStateOf(cfg.ready) }
     var showSettings by remember { mutableStateOf(false) }
     var wall by remember { mutableStateOf(cfg.wallpaper) }
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = if (wall) Color(0xB31C1C1E) else Bg
-    ) {
-        if (!ready || showSettings) {
-            SettingsScreen(cfg) {
-                ready = cfg.ready
-                wall = cfg.wallpaper
-                showSettings = false
+    val hue = rememberInfiniteTransition(label = "bg").animateFloat(
+        initialValue = 0f, targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(180000, easing = LinearEasing)), label = "hue"
+    )
+    Box(
+        Modifier.fillMaxSize().drawBehind {
+            if (wall) {
+                val h = hue.value
+                drawRect(
+                    androidx.compose.ui.graphics.Brush.linearGradient(
+                        listOf(Color.hsv(h, 0.55f, 0.32f), Color.hsv((h + 70f) % 360f, 0.6f, 0.17f)),
+                        start = androidx.compose.ui.geometry.Offset.Zero,
+                        end = androidx.compose.ui.geometry.Offset(size.width, size.height)
+                    )
+                )
+            } else {
+                drawRect(SolidColor(Bg))
             }
-        } else {
-            Library(cfg) { showSettings = true }
+        }
+    ) {
+        Surface(modifier = Modifier.fillMaxSize(), color = Color.Transparent) {
+            if (!ready || showSettings) {
+                SettingsScreen(cfg) {
+                    ready = cfg.ready
+                    wall = cfg.wallpaper
+                    showSettings = false
+                }
+            } else {
+                Library(cfg) { showSettings = true }
+            }
         }
     }
 }
@@ -178,7 +202,7 @@ fun SettingsScreen(cfg: Config, onDone: () -> Unit) {
             Text("Musik in der Diashow: ${if (music) "an" else "aus"} (Ordner „Musik“ auf der 5 TB)")
         }
         Button(onClick = { wallpaper = !wallpaper }) {
-            Text("Hintergrund: ${if (wallpaper) "Shield-Hintergrund" else "Dunkelgrau"}")
+            Text("Hintergrund: ${if (wallpaper) "Farbverlauf (wechselt langsam)" else "Dunkelgrau"}")
         }
         Text(
             "Bildschirmschoner: Shield-Einstellungen → Gerät → Bildschirmschoner → „Hengen Fotos“",
