@@ -236,7 +236,8 @@ def list_albums():
             started = True
             continue
         if started and line.strip():
-            out.append(line.strip())
+            # Namen unverändert lassen (Leer-/Sonderzeichen am Rand zählen für icloudpd mit)
+            out.append(line.rstrip("\r\n"))
     excl = {a.lower() for a in OPT.get("exclude_albums", [])}
     return [a for a in out if a.lower() not in SMART_ALBUMS and a.lower() not in excl]
 
