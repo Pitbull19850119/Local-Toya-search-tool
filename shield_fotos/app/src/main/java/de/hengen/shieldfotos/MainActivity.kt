@@ -556,6 +556,13 @@ fun Cell(cfg: Config, item: Item, fav: Boolean, fr: FocusRequester, onFocus: () 
                 modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)
                     .background(Color(0x99000000)).padding(horizontal = 6.dp, vertical = 2.dp)
             )
+            if (item.dur > 0) {
+                Text(
+                    formatDur(item.dur), color = Color.White, fontSize = 16.sp,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                        .background(Color(0x99000000)).padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
         }
     }
 }
@@ -734,6 +741,7 @@ fun Viewer(
                         item.album.substringAfterLast('/').ifBlank { null }
                     ).joinToString(" · ")
                     if (sub.isNotEmpty()) Text(sub, color = Color(0xFFD0D0D5), fontSize = 17.sp)
+                    if (item.video && item.dur > 0) Text("Video · " + formatDur(item.dur), color = Color(0xFFD0D0D5), fontSize = 17.sp)
                     Text(
                         "${index + 1} / ${items.size}" + (status?.let { " · $it" } ?: if (slideshow) " · Diashow" else ""),
                         color = Color.LightGray, fontSize = 16.sp

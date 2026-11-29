@@ -73,7 +73,7 @@ class Config(ctx: Context) {
 
 data class Item(
     val id: String, val ts: Long, val video: Boolean, val album: String,
-    val added: Long = 0, val place: String = ""
+    val added: Long = 0, val place: String = "", val dur: Int = 0
 )
 
 data class Alb(val name: String, val count: Int, val cover: Item)
@@ -96,7 +96,7 @@ object Api {
                 out.add(
                     Item(
                         a.getString(0), a.getLong(1), a.getInt(2) == 1, a.optString(3, "Fotos"),
-                        a.optLong(4, a.getLong(1)), a.optString(5, "")
+                        a.optLong(4, a.getLong(1)), a.optString(5, ""), a.optInt(6, 0)
                     )
                 )
             }
@@ -194,4 +194,11 @@ fun searchOf(items: List<Item>, q: String): List<Item> {
             monthFmt.format(Instant.ofEpochSecond(it.ts).atZone(zone))).lowercase(Locale.GERMAN)
         toks.all { t -> hay.contains(t) }
     }
+}
+
+fun formatDur(sec: Int): String {
+    val h = sec / 3600
+    val m = (sec % 3600) / 60
+    val s = sec % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }

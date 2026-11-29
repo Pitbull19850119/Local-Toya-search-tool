@@ -458,6 +458,10 @@ def _thumb_path(pid, kind):
 
 def _make_image(src, dst, size):
     with Image.open(src) as im:
+        try:
+            im.draft("RGB", (size * 2, size * 2))  # JPEG: viel schneller dekodieren
+        except Exception:  # noqa: BLE001
+            pass
         im = ImageOps.exif_transpose(im)
         im.thumbnail((size, size))
         if im.mode not in ("RGB", "L"):
@@ -475,6 +479,69 @@ def _make_video_thumb(src, dst, size):
             os.replace(dst + ".tmp.jpg", dst)
             return True
     return False
+
+
+DUR_FILE = "/data/foto_dur.json"
+DUR = {}
+JOBS = {}
+
+
+def ensure_thumb(pid, src, size=360, kind="t"):
+    dst = _thumb_path(pid, kind)
+    if os.path.exists(dst):
+        return True
+    ext = os.path.splitext(src)[1].lower()
+    try:
+        if ext in VID:
+            return _make_video_thumb(src, dst, size)
+        _make_image(src, dst, size)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def probe_durations():
+    """Videolängen (Sekunden) per ffprobe, gemerkt in /data/foto_dur.json."""
+    try:
+        with LOCK:
+            vids = [(it[0], ST["paths"].get(it[0])) for it in ST["items"] if it[2] == 1]
+        n = 0
+        for pid, src in vids:
+            if pid in DUR or not src:
+                continue
+            try:
+                r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                    "-of", "csv=p=0", src], capture_output=True, timeout=60)
+                DUR[pid] = int(float(r.stdout.decode().strip() or 0))
+            except Exception:  # noqa: BLE001
+                DUR[pid] = 0
+            n += 1
+            if n % 50 == 0:
+                _save_json(DUR_FILE, DUR)
+        _save_json(DUR_FILE, DUR)
+    finally:
+        JOBS["dur"] = False
+
+
+def pregen_thumbs():
+    """Vorschaubilder im Hintergrund vorab erzeugen: zuerst Album-Titelbilder, dann alles, neueste zuerst."""
+    try:
+        with LOCK:
+            items = list(ST["items"])
+            paths = dict(ST["paths"])
+        covers, seen = [], set()
+        for it in items:  # items sind nach Zeit absteigend sortiert
+            if it[3] not in seen:
+                seen.add(it[3])
+                covers.append(it)
+        order = covers + [it for it in items if it not in covers]
+        for it in order:
+            src = paths.get(it[0])
+            if src and os.path.isfile(src):
+                ensure_thumb(it[0], src)
+    finally:
+        JOBS["thumbs"] = False
+
 
 
 def init(app, opt, mount_label, wd_mount=None):
@@ -500,7 +567,7 @@ def init(app, opt, mount_label, wd_mount=None):
     def foto_index():
         with LOCK:
             items = ST["items"]
-        out = [it + [GEO.get(CELLS.get(it[0], ""), "")] for it in items]
+        out = [it + [GEO.get(CELLS.get(it[0], ""), ""), DUR.get(it[0], 0)] for it in items]
         return jsonify({"count": len(out), "scanning": ST["scanning"], "last": ST["last"], "items": out})
 
     @app.route("/api/foto/fav")
@@ -612,6 +679,7 @@ def init(app, opt, mount_label, wd_mount=None):
         return send_file(src, conditional=True, max_age=3600)
 
     FAV.update(_load_json(FAV_FILE, []))
+    DUR.update(_load_json(DUR_FILE, {}))
     GEO.update(_load_json(GEO_FILE, {}))
 
     def loop():
@@ -620,6 +688,12 @@ def init(app, opt, mount_label, wd_mount=None):
             if (opt().get("foto_token") or "").strip():
                 scan_music(opt(), mount_label)
                 scan(opt(), mount_label, wd_mount)
+                if not JOBS.get("dur"):
+                    JOBS["dur"] = True
+                    threading.Thread(target=probe_durations, daemon=True).start()
+                if not JOBS.get("thumbs"):
+                    JOBS["thumbs"] = True
+                    threading.Thread(target=pregen_thumbs, daemon=True).start()
                 geocode_missing()
                 remux_videos()
             time.sleep(1800)
