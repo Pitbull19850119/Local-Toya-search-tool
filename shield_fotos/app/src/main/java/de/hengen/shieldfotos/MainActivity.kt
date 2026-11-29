@@ -154,7 +154,23 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
         loading = false
     }
 
-    val entries = remember(items) { buildEntries(items) }
+    var album by remember { mutableStateOf<String?>(null) }
+    var showAll by remember { mutableStateOf(false) }
+    val albums = remember(items) {
+        items.groupBy { it.album }
+            .map { (n, l) -> Alb(n, l.size, l.maxByOrNull { it.ts }!!) }
+            .sortedByDescending { it.cover.ts }
+    }
+    val inAlbums = album == null && !showAll
+    val shown = remember(items, album, showAll) {
+        val a = album
+        if (a != null) items.filter { it.album == a } else items
+    }
+    BackHandler(enabled = !inAlbums && viewer == null) {
+        album = null
+        showAll = false
+    }
+    val entries = remember(shown) { buildEntries(shown) }
     val gridState = rememberLazyGridState()
     val requesters = remember { HashMap<Int, FocusRequester>() }
     var restoreIndex by remember { mutableStateOf<Int?>(null) }
@@ -177,13 +193,22 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
         Column(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (items.isEmpty()) "Hengen Fotos" else "Hengen Fotos · ${items.size} Dateien",
+                    when {
+                        items.isEmpty() -> "Hengen Fotos"
+                        album != null -> "$album · ${shown.size} Dateien"
+                        showAll -> "Alle Fotos · ${items.size} Dateien"
+                        else -> "Alben · ${albums.size}"
+                    },
                     fontSize = 26.sp, color = Color.White, modifier = Modifier.weight(1f)
                 )
                 Button(onClick = {
-                    if (items.isNotEmpty()) {
+                    if (inAlbums) showAll = true else { album = null; showAll = false }
+                }) { Text(if (inAlbums) "Alle Fotos" else "Alben") }
+                Spacer(Modifier.width(12.dp))
+                Button(onClick = {
+                    if (shown.isNotEmpty()) {
                         startSlideshow = true
-                        viewer = lastFocused.coerceIn(0, items.size - 1)
+                        viewer = lastFocused.coerceIn(0, shown.size - 1)
                     }
                 }) { Text("Diashow") }
                 Spacer(Modifier.width(12.dp))
@@ -199,6 +224,19 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
                     "Keine Fotos gefunden. Der Server liest die Platte evtl. noch ein – bitte gleich „Neu laden“.",
                     color = Color.LightGray, fontSize = 20.sp
                 )
+                inAlbums -> LazyVerticalGrid(
+                    columns = GridCells.Adaptive(220.dp),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = 48.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    itemsIndexed(albums, key = { _, a -> a.name }) { _, a ->
+                        AlbumCell(cfg, a) {
+                            lastFocused = 0
+                            album = a.name
+                        }
+                    }
+                }
                 else -> LazyVerticalGrid(
                     columns = GridCells.Adaptive(170.dp),
                     state = gridState,
@@ -241,13 +279,42 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
         }
 
         val vi = viewer
-        if (vi != null && items.isNotEmpty()) {
-            Viewer(cfg, items, vi, startSlideshow) { last ->
+        if (vi != null && shown.isNotEmpty()) {
+            Viewer(cfg, shown, vi.coerceIn(0, shown.size - 1), startSlideshow) { last ->
                 viewer = null
                 lastFocused = last
                 restoreIndex = last
             }
         }
+    }
+}
+
+@Composable
+fun AlbumCell(cfg: Config, a: Alb, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Column(
+        Modifier
+            .onFocusChanged { focused = it.isFocused }
+            .scale(if (focused) 1.05f else 1f)
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(1f)
+                .border(if (focused) 3.dp else 0.dp, Blue)
+                .background(Color(0xFF1E2026))
+        ) {
+            AsyncImage(
+                model = Api.thumb(cfg, a.cover.id),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        Text(
+            a.name.substringAfterLast('/'), color = Color.White, fontSize = 17.sp,
+            maxLines = 1, modifier = Modifier.padding(top = 6.dp)
+        )
+        Text("${a.count}", color = Color.LightGray, fontSize = 14.sp)
     }
 }
 

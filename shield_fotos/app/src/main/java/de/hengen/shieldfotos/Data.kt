@@ -44,7 +44,9 @@ class Config(ctx: Context) {
     val ready: Boolean get() = url.isNotBlank() && token.isNotBlank()
 }
 
-data class Item(val id: String, val ts: Long, val video: Boolean)
+data class Item(val id: String, val ts: Long, val video: Boolean, val album: String)
+
+data class Alb(val name: String, val count: Int, val cover: Item)
 
 object Api {
     private val client = OkHttpClient.Builder()
@@ -61,7 +63,7 @@ object Api {
             val out = ArrayList<Item>(arr.length())
             for (i in 0 until arr.length()) {
                 val a = arr.getJSONArray(i)
-                out.add(Item(a.getString(0), a.getLong(1), a.getInt(2) == 1))
+                out.add(Item(a.getString(0), a.getLong(1), a.getInt(2) == 1, a.optString(3, "Fotos")))
             }
             return out
         }

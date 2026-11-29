@@ -88,7 +88,12 @@ def scan(opt, mount_label):
                     new[rel] = [int(stt.st_mtime), stt.st_size, ts]
                     pid = hashlib.sha1(rel.encode()).hexdigest()[:10]
                     paths[pid] = full
-                    items.append([pid, int(ts), 1 if ext in VID else 0])
+                    alb = os.path.relpath(dp, MOUNT).replace(os.sep, "/")
+                    if alb.startswith("Fotos/"):
+                        alb = alb[len("Fotos/"):]
+                    elif alb == "Fotos":
+                        alb = "Ohne Album"
+                    items.append([pid, int(ts), 1 if ext in VID else 0, alb])
         items.sort(key=lambda x: -x[1])
         with LOCK:
             ST["items"], ST["paths"] = items, paths
