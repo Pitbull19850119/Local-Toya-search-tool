@@ -751,6 +751,46 @@ def api_ha_backup_status():
     return HAB
 
 
+
+RESTORE = {"state": "idle", "lines": [], "result": None}
+
+
+def wd_restore_job(ordner, src_sub):
+    RESTORE.update(state="läuft", lines=[], result=None)
+    def lg(m):
+        RESTORE["lines"].append(f"{time.strftime('%d.%m. %H:%M:%S')}  {m}"); del RESTORE["lines"][:-100]
+    wd_root, ziel = "/mnt/wdrestore", "/mnt/wdrestoreziel"
+    if not wd_mount(wd_root, ro=False):
+        lg("FEHLER: WD nicht einbindbar"); RESTORE["state"] = "fehler"; return
+    if not mount_label(opt().get("ziel_name", "Medien"), ziel):
+        lg("FEHLER: Zielplatte nicht gefunden"); RESTORE["state"] = "fehler"; return
+    src = os.path.join(ziel, src_sub).rstrip("/") + "/"
+    dst = os.path.join(wd_root, ordner).rstrip("/") + "/"
+    os.makedirs(dst, exist_ok=True)
+    lg(f"Stelle {src_sub} -> WD/{ordner} wieder her (nichts wird ueberschrieben)")
+    rc = subprocess.run(["rsync", "-rlt", "--no-perms", "--no-owner", "--no-group", "--ignore-existing", src, dst]).returncode
+    diff = subprocess.run(["rsync", "-rn", "--size-only", "--ignore-existing", "--out-format=%n", src, dst], capture_output=True, text=True).stdout.split("\n")
+    missing = [x for x in diff if x and not x.endswith("/")]
+    RESTORE["result"] = {"rsync": rc, "fehlend": len(missing)}
+    lg(f"fertig: rsync {rc}, fehlend {len(missing)}")
+    RESTORE["state"] = "fertig"
+    subprocess.run(["sync"]); subprocess.run(["umount", ziel]); subprocess.run(["umount", wd_root])
+
+
+@app.route("/api/wd_restore", methods=["POST"])
+def api_wd_restore():
+    data = request.get_json(silent=True) or {}
+    if RESTORE["state"] == "läuft":
+        return {"ok": False, "err": "läuft bereits"}, 409
+    threading.Thread(target=wd_restore_job, args=(data.get("ordner", "Privat"), data.get("src_sub", "WD-Kopie/Privat")), daemon=True).start()
+    return {"ok": True}
+
+
+@app.route("/api/wd_restore_status")
+def api_wd_restore_status():
+    return RESTORE
+
+
 SMBST = {"state": "aus", "info": ""}
 SMB_MNT = "/mnt/smbmedien"
 
