@@ -26,3 +26,13 @@ Optional: Datei `app/src/main/assets/defaults.properties` mit `url=` und `token=
 - Musik: Audiodateien (mp3, m4a, flac …) in den Ordner `Musik` auf der 5 TB legen (Freigabe „Medien" am Lenovo). Sie laufen gemischt während der Diashow und pausieren bei Videos.
 - Hintergrund: Standard ist der Shield-Hintergrund mit dunklem Schleier; in den Einstellungen auf Dunkelgrau umstellbar.
 - Videos puffern bis zu 3 Minuten bzw. 160 MB voraus.
+
+## Weitere Funktionen
+
+- **Favoriten:** im Vollbild „hoch" drücken (♥); Ansicht „Favoriten" in der Seitenleiste. Gespeichert auf dem Server.
+- **Rückblick:** Fotos von „heute vor x Jahren". **Zuletzt hinzugefügt:** die 300 neuesten Dateien. **Suche:** Albumname, Ort (aus GPS-Daten, per OpenStreetMap) oder Monat/Jahr.
+- **Zufalls-Diashow:** Seitenleiste. Duplikate (gleiche Datei in mehreren Sicherungen) blendet der Server aus.
+- **Merkt sich die letzte Ansicht.**
+- **Bildschirmschoner:** Shield-Einstellungen → Gerät → Bildschirmschoner → „Hengen Fotos".
+- **Start per Link (Home Assistant):** `hengenfotos://slideshow?mode=random|fav|memories|recent|album&album=Name`
+  z. B. `remote.turn_on` mit `activity: "hengenfotos://slideshow?mode=random"`.

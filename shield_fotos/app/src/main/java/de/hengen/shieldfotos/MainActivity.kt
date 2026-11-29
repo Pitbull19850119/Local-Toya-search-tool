@@ -1,5 +1,6 @@
 package de.hengen.shieldfotos
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -56,6 +57,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
@@ -91,9 +94,25 @@ private val Blue = Color(0xFF4DA3FF)
 private val Bg = Color(0xFF1C1C1E)
 private val SideBg = Color(0xCC242426)
 
+/** Start-Anfrage von außen (Home Assistant): hengenfotos://slideshow?mode=random|fav|memories|recent|album&album=Name */
+object Launch {
+    var req by mutableStateOf<String?>(null)
+}
+
 class MainActivity : ComponentActivity() {
+    private fun handle(i: Intent?) {
+        val d = i?.data ?: return
+        if (d.scheme == "hengenfotos") Launch.req = d.toString()
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        handle(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handle(intent)
         val cfg = Config(this)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
@@ -161,6 +180,10 @@ fun SettingsScreen(cfg: Config, onDone: () -> Unit) {
         Button(onClick = { wallpaper = !wallpaper }) {
             Text("Hintergrund: ${if (wallpaper) "Shield-Hintergrund" else "Dunkelgrau"}")
         }
+        Text(
+            "Bildschirmschoner: Shield-Einstellungen → Gerät → Bildschirmschoner → „Hengen Fotos“",
+            color = Color.LightGray, fontSize = 16.sp
+        )
         Button(onClick = {
             cfg.transition = tr
             cfg.music = music
@@ -176,40 +199,35 @@ fun SettingsScreen(cfg: Config, onDone: () -> Unit) {
 @Composable
 fun Library(cfg: Config, onSettings: () -> Unit) {
     var items by remember { mutableStateOf<List<Item>>(emptyList()) }
+    var favs by remember { mutableStateOf<Set<String>>(emptySet()) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     var reload by remember { mutableStateOf(0) }
     var viewer by remember { mutableStateOf<Int?>(null) }
+    var viewerList by remember { mutableStateOf<List<Item>?>(null) }
     var startSlideshow by remember { mutableStateOf(false) }
-    var lastFocused by remember { mutableStateOf(0) }
+    var lastFocusedId by remember { mutableStateOf<String?>(null) }
+    var sec by remember { mutableStateOf(cfg.lastSec) }
+    var query by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(reload) {
         loading = true
         error = null
         try {
             items = withContext(Dispatchers.IO) { Api.fetchIndex(cfg) }
+            favs = try {
+                withContext(Dispatchers.IO) { Api.fetchFavs(cfg) }
+            } catch (_: Exception) {
+                favs
+            }
         } catch (e: Exception) {
             error = e.message ?: "Unbekannter Fehler"
         }
         loading = false
     }
+    LaunchedEffect(sec) { if (sec != "search") cfg.lastSec = sec }
 
-    var album by remember { mutableStateOf<String?>(null) }
-    var showAll by remember { mutableStateOf(false) }
-    val albums = remember(items) {
-        items.groupBy { it.album }
-            .map { (n, l) -> Alb(n, l.size, l.maxByOrNull { it.ts }!!) }
-            .sortedByDescending { it.cover.ts }
-    }
-    val inAlbums = album == null && !showAll
-    val shown = remember(items, album, showAll) {
-        val a = album
-        if (a != null) items.filter { it.album == a } else items
-    }
-    BackHandler(enabled = !inAlbums && viewer == null) {
-        album = null
-        showAll = false
-    }
     var tracks by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(reload) {
         tracks = try {
@@ -218,136 +236,212 @@ fun Library(cfg: Config, onSettings: () -> Unit) {
             emptyList()
         }
     }
-    val entries = remember(shown) { buildEntries(shown) }
-    val gridState = rememberLazyGridState()
-    val requesters = remember { HashMap<Int, FocusRequester>() }
-    var restoreIndex by remember { mutableStateOf<Int?>(null) }
 
-    LaunchedEffect(restoreIndex) {
-        val idx = restoreIndex ?: return@LaunchedEffect
-        val pos = entries.indexOfFirst { it is Entry.Photo && it.index == idx }
+    val albums = remember(items) {
+        items.groupBy { it.album }
+            .map { (n, l) -> Alb(n, l.size, l.maxByOrNull { it.ts }!!) }
+            .sortedByDescending { it.cover.ts }
+    }
+    val album: String? = if (sec.startsWith("album:")) sec.removePrefix("album:") else null
+    val inAlbums = sec == "albums"
+    val shown = remember(items, favs, sec, query) {
+        when {
+            sec == "fav" -> items.filter { it.id in favs }
+            sec == "recent" -> items.sortedByDescending { it.added }.take(300)
+            sec == "memories" -> memoriesOf(items)
+            sec == "search" -> searchOf(items, query)
+            album != null -> items.filter { it.album == album }
+            else -> items
+        }
+    }
+
+    fun open(list: List<Item>, idx: Int, slide: Boolean) {
+        if (list.isEmpty()) return
+        startSlideshow = slide
+        viewerList = list
+        viewer = idx.coerceIn(0, list.size - 1)
+    }
+
+    fun toggleFav(id: String) {
+        favs = if (id in favs) favs - id else favs + id
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { Api.toggleFav(cfg, id) }
+            } catch (_: Exception) {
+                favs = if (id in favs) favs - id else favs + id
+            }
+        }
+    }
+
+    BackHandler(enabled = !inAlbums && viewer == null) { sec = "albums" }
+
+    // Start von außen (Home Assistant)
+    val lr = Launch.req
+    LaunchedEffect(lr, loading) {
+        val r = lr ?: return@LaunchedEffect
+        if (loading || items.isEmpty()) return@LaunchedEffect
+        val uri = android.net.Uri.parse(r)
+        val list = when (uri.getQueryParameter("mode") ?: "random") {
+            "fav" -> items.filter { it.id in favs }.shuffled()
+            "memories" -> memoriesOf(items)
+            "recent" -> items.sortedByDescending { it.added }.take(300)
+            "album" -> items.filter { it.album == uri.getQueryParameter("album") }
+            else -> items.shuffled()
+        }
+        Launch.req = null
+        open(list, 0, true)
+    }
+
+    val entries = remember(shown, sec) { buildEntries(shown, flat = sec == "recent") }
+    val gridState = rememberLazyGridState()
+    val requesters = remember { HashMap<String, FocusRequester>() }
+    var restoreId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(restoreId) {
+        val id = restoreId ?: return@LaunchedEffect
+        val pos = entries.indexOfFirst { it is Entry.Photo && it.item.id == id }
         if (pos >= 0) {
             gridState.scrollToItem(pos)
             delay(150)
             try {
-                requesters[idx]?.requestFocus()
+                requesters[id]?.requestFocus()
             } catch (_: Exception) {
             }
         }
-        restoreIndex = null
+        restoreId = null
     }
 
     Box(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxSize()) {
-        Sidebar(
-            selected = if (inAlbums || album != null) 1 else 0,
-            onMediathek = { album = null; showAll = true },
-            onAlben = { album = null; showAll = false },
-            onReload = { reload++ },
-            onSettings = onSettings
-        )
-        Column(Modifier.weight(1f).fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        when {
-                            album != null -> album!!.substringAfterLast('/')
-                            showAll -> "Mediathek"
-                            else -> "Alben"
-                        },
-                        fontSize = 34.sp, fontWeight = FontWeight.Bold, color = Color.White
-                    )
-                    Text(
-                        when {
-                            items.isEmpty() -> ""
-                            album != null -> "${shown.size} Objekte"
-                            showAll -> "${items.size} Objekte"
-                            else -> "${albums.size} Alben · OK lange drücken = Diashow dieses Albums"
-                        },
-                        fontSize = 17.sp, color = Color(0xFFB0B0B5)
-                    )
-                }
-                Button(onClick = {
-                    if (shown.isNotEmpty()) {
-                        startSlideshow = true
-                        viewer = lastFocused.coerceIn(0, shown.size - 1)
+            Sidebar(
+                selected = if (album != null) "albums" else sec,
+                onSelect = { sec = it },
+                onRandom = { open(items.shuffled(), 0, true) },
+                onReload = { reload++ },
+                onSettings = onSettings
+            )
+            Column(Modifier.weight(1f).fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            when {
+                                album != null -> album.substringAfterLast('/')
+                                sec == "all" -> "Mediathek"
+                                sec == "fav" -> "Favoriten"
+                                sec == "recent" -> "Zuletzt hinzugefügt"
+                                sec == "memories" -> "Rückblick"
+                                sec == "search" -> "Suche"
+                                else -> "Alben"
+                            },
+                            fontSize = 34.sp, fontWeight = FontWeight.Bold, color = Color.White
+                        )
+                        Text(
+                            when {
+                                items.isEmpty() -> ""
+                                inAlbums -> "${albums.size} Alben · OK lange drücken = Diashow dieses Albums"
+                                sec == "memories" -> "Heute vor 1 bis x Jahren · ${shown.size} Objekte"
+                                else -> "${shown.size} Objekte"
+                            },
+                            fontSize = 17.sp, color = Color(0xFFB0B0B5)
+                        )
                     }
-                }) { Text("Diashow") }
-            }
-            Spacer(Modifier.height(8.dp))
-            when {
-                loading -> Text("Lade Fotoliste …", color = Color.LightGray, fontSize = 20.sp)
-                error != null -> Text("Fehler: $error", color = Color(0xFFFF8A80), fontSize = 20.sp)
-                items.isEmpty() -> Text(
-                    "Keine Fotos gefunden. Der Server liest die Platte evtl. noch ein – bitte gleich „Neu laden“.",
-                    color = Color.LightGray, fontSize = 20.sp
-                )
-                inAlbums -> LazyVerticalGrid(
-                    columns = GridCells.Adaptive(190.dp),
-                    contentPadding = PaddingValues(top = 16.dp, bottom = 48.dp, start = 6.dp, end = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp)
-                ) {
-                    itemsIndexed(albums, key = { _, a -> a.name }) { _, a ->
-                        AlbumCell(cfg, a, onLong = {
-                            lastFocused = 0
-                            album = a.name
-                            startSlideshow = true
-                            viewer = 0
-                        }) {
-                            lastFocused = 0
-                            album = a.name
+                    Button(onClick = {
+                        val src = if (inAlbums) items else shown
+                        val start = src.indexOfFirst { it.id == lastFocusedId }.coerceAtLeast(0)
+                        open(src, start, true)
+                    }) { Text("Diashow") }
+                }
+                if (sec == "search") {
+                    val sf = remember { FocusRequester() }
+                    OutlinedTextField(
+                        value = query, onValueChange = { query = it }, singleLine = true,
+                        label = { Text("Album, Ort oder Monat/Jahr, z. B. „Juli 2019“ oder „Disneyland“") },
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).focusRequester(sf)
+                    )
+                    LaunchedEffect(Unit) { sf.requestFocus() }
+                }
+                Spacer(Modifier.height(8.dp))
+                when {
+                    loading -> Text("Lade Fotoliste …", color = Color.LightGray, fontSize = 20.sp)
+                    error != null -> Text("Fehler: $error", color = Color(0xFFFF8A80), fontSize = 20.sp)
+                    items.isEmpty() -> Text(
+                        "Keine Fotos gefunden. Der Server liest die Platte evtl. noch ein – bitte gleich „Neu laden“.",
+                        color = Color.LightGray, fontSize = 20.sp
+                    )
+                    inAlbums -> LazyVerticalGrid(
+                        columns = GridCells.Adaptive(190.dp),
+                        contentPadding = PaddingValues(top = 16.dp, bottom = 48.dp, start = 6.dp, end = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(20.dp)
+                    ) {
+                        itemsIndexed(albums, key = { _, a -> a.name }) { _, a ->
+                            AlbumCell(cfg, a, onLong = {
+                                open(items.filter { it.album == a.name }, 0, true)
+                            }) {
+                                sec = "album:" + a.name
+                            }
                         }
                     }
-                }
-                else -> LazyVerticalGrid(
-                    columns = GridCells.Adaptive(170.dp),
-                    state = gridState,
-                    contentPadding = PaddingValues(top = 8.dp, bottom = 48.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    itemsIndexed(
-                        entries,
-                        key = { _, e ->
+                    shown.isEmpty() -> Text(
+                        when (sec) {
+                            "fav" -> "Noch keine Favoriten. Im Vollbild die Taste „hoch“ drücken."
+                            "memories" -> "Heute gibt es keine Fotos aus früheren Jahren."
+                            "search" -> "Tippe oben einen Suchbegriff ein."
+                            else -> "Nichts gefunden."
+                        },
+                        color = Color.LightGray, fontSize = 20.sp
+                    )
+                    else -> LazyVerticalGrid(
+                        columns = GridCells.Adaptive(170.dp),
+                        state = gridState,
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 48.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        itemsIndexed(
+                            entries,
+                            key = { _, e ->
+                                when (e) {
+                                    is Entry.Header -> "h" + e.title
+                                    is Entry.Photo -> e.item.id
+                                }
+                            },
+                            span = { _, e ->
+                                if (e is Entry.Header) GridItemSpan(maxLineSpan) else GridItemSpan(1)
+                            }
+                        ) { _, e ->
                             when (e) {
-                                is Entry.Header -> "h" + e.title
-                                is Entry.Photo -> e.item.id
-                            }
-                        },
-                        span = { _, e ->
-                            if (e is Entry.Header) GridItemSpan(maxLineSpan) else GridItemSpan(1)
-                        }
-                    ) { _, e ->
-                        when (e) {
-                            is Entry.Header -> Text(
-                                e.title.replaceFirstChar { c -> c.uppercase() },
-                                fontSize = 22.sp, color = Color.White,
-                                modifier = Modifier.padding(top = 18.dp, bottom = 6.dp)
-                            )
-                            is Entry.Photo -> {
-                                val fr = remember(e.item.id) { FocusRequester() }
-                                requesters[e.index] = fr
-                                Cell(cfg, e.item, fr,
-                                    onFocus = { lastFocused = e.index },
-                                    onClick = {
-                                        startSlideshow = false
-                                        viewer = e.index
-                                    })
+                                is Entry.Header -> Text(
+                                    e.title.replaceFirstChar { c -> c.uppercase() },
+                                    fontSize = 22.sp, color = Color.White,
+                                    modifier = Modifier.padding(top = 18.dp, bottom = 6.dp)
+                                )
+                                is Entry.Photo -> {
+                                    val fr = remember(e.item.id) { FocusRequester() }
+                                    requesters[e.item.id] = fr
+                                    Cell(cfg, e.item, e.item.id in favs, fr,
+                                        onFocus = { lastFocusedId = e.item.id },
+                                        onClick = { open(shown, e.index, false) })
+                                }
                             }
                         }
                     }
                 }
             }
-        }
         }
 
         val vi = viewer
-        if (vi != null && shown.isNotEmpty()) {
-            Viewer(cfg, shown, tracks, vi.coerceIn(0, shown.size - 1), startSlideshow) { last ->
+        val vl = viewerList
+        if (vi != null && vl != null && vl.isNotEmpty()) {
+            Viewer(cfg, vl, tracks, favs, vi.coerceIn(0, vl.size - 1), startSlideshow,
+                onFav = { id -> toggleFav(id) }) { last ->
+                val id = vl.getOrNull(last)?.id
                 viewer = null
-                lastFocused = last
-                restoreIndex = last
+                viewerList = null
+                if (id != null) {
+                    lastFocusedId = id
+                    restoreId = id
+                }
             }
         }
     }
@@ -407,23 +501,31 @@ fun SideItem(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-fun Sidebar(selected: Int, onMediathek: () -> Unit, onAlben: () -> Unit, onReload: () -> Unit, onSettings: () -> Unit) {
+fun Sidebar(
+    selected: String, onSelect: (String) -> Unit, onRandom: () -> Unit,
+    onReload: () -> Unit, onSettings: () -> Unit
+) {
     Column(
         Modifier.width(250.dp).fillMaxSize().background(SideBg).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text("Fotos", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(start = 14.dp, top = 6.dp, bottom = 14.dp))
-        SideItem("Mediathek", selected == 0, onMediathek)
-        SideItem("Alben", selected == 1, onAlben)
-        Spacer(Modifier.height(20.dp))
+            modifier = Modifier.padding(start = 14.dp, top = 6.dp, bottom = 10.dp))
+        SideItem("Mediathek", selected == "all") { onSelect("all") }
+        SideItem("Alben", selected == "albums") { onSelect("albums") }
+        SideItem("Favoriten", selected == "fav") { onSelect("fav") }
+        SideItem("Rückblick", selected == "memories") { onSelect("memories") }
+        SideItem("Zuletzt hinzugefügt", selected == "recent") { onSelect("recent") }
+        SideItem("Suche", selected == "search") { onSelect("search") }
+        Spacer(Modifier.height(14.dp))
+        SideItem("Zufalls-Diashow", false, onRandom)
         SideItem("Neu laden", false, onReload)
         SideItem("Einstellungen", false, onSettings)
     }
 }
 
 @Composable
-fun Cell(cfg: Config, item: Item, fr: FocusRequester, onFocus: () -> Unit, onClick: () -> Unit) {
+fun Cell(cfg: Config, item: Item, fav: Boolean, fr: FocusRequester, onFocus: () -> Unit, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Box(
         Modifier
@@ -444,6 +546,10 @@ fun Cell(cfg: Config, item: Item, fr: FocusRequester, onFocus: () -> Unit, onCli
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )
+        if (fav) {
+            Text("♥", color = Color(0xFFFF5A7A), fontSize = 18.sp,
+                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp))
+        }
         if (item.video) {
             Text(
                 "▶", color = Color.White, fontSize = 18.sp,
@@ -456,7 +562,10 @@ fun Cell(cfg: Config, item: Item, fr: FocusRequester, onFocus: () -> Unit, onCli
 
 @OptIn(ExperimentalAnimationApi::class)
 @Composable
-fun Viewer(cfg: Config, items: List<Item>, tracks: List<String>, startIndex: Int, startSlideshow: Boolean, onClose: (Int) -> Unit) {
+fun Viewer(
+    cfg: Config, items: List<Item>, tracks: List<String>, favs: Set<String>, startIndex: Int,
+    startSlideshow: Boolean, onFav: (String) -> Unit, onClose: (Int) -> Unit
+) {
     var index by remember { mutableStateOf(startIndex) }
     var slideshow by remember { mutableStateOf(startSlideshow) }
     var paused by remember { mutableStateOf(false) }
@@ -548,7 +657,11 @@ fun Viewer(cfg: Config, items: List<Item>, tracks: List<String>, startIndex: Int
                 when (ev.key) {
                     Key.DirectionLeft, Key.MediaPrevious -> { go(-1); true }
                     Key.DirectionRight, Key.MediaNext -> { go(1); true }
-                    Key.DirectionUp -> { info = !info; true }
+                    Key.DirectionUp, Key.Menu, Key.ButtonY -> {
+                        status = if (item.id in favs) "Favorit entfernt" else "♥ Favorit"
+                        onFav(item.id)
+                        true
+                    }
                     Key.DirectionDown -> {
                         slideshow = !slideshow
                         paused = false
@@ -612,7 +725,15 @@ fun Viewer(cfg: Config, items: List<Item>, tracks: List<String>, startIndex: Int
                     .padding(32.dp)
             ) {
                 Column {
-                    Text(formatDate(item.ts), color = Color.White, fontSize = 22.sp)
+                    Text(
+                        (if (item.id in favs) "♥ " else "") + formatDate(item.ts),
+                        color = Color.White, fontSize = 22.sp
+                    )
+                    val sub = listOfNotNull(
+                        item.place.ifBlank { null },
+                        item.album.substringAfterLast('/').ifBlank { null }
+                    ).joinToString(" · ")
+                    if (sub.isNotEmpty()) Text(sub, color = Color(0xFFD0D0D5), fontSize = 17.sp)
                     Text(
                         "${index + 1} / ${items.size}" + (status?.let { " · $it" } ?: if (slideshow) " · Diashow" else ""),
                         color = Color.LightGray, fontSize = 16.sp

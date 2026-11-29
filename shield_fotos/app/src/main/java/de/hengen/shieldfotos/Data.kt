@@ -35,6 +35,13 @@ class Config(ctx: Context) {
             p.edit().putString("token", v.trim()).apply()
         }
 
+    /** zuletzt geöffnete Ansicht (albums, all, fav, recent, memories, album:<Name>) */
+    var lastSec: String
+        get() = p.getString("lastSec", "albums") ?: "albums"
+        set(v) {
+            p.edit().putString("lastSec", v).apply()
+        }
+
     var intervalSec: Int
         get() = p.getInt("interval", 6)
         set(v) {
@@ -64,7 +71,10 @@ class Config(ctx: Context) {
     val ready: Boolean get() = url.isNotBlank() && token.isNotBlank()
 }
 
-data class Item(val id: String, val ts: Long, val video: Boolean, val album: String)
+data class Item(
+    val id: String, val ts: Long, val video: Boolean, val album: String,
+    val added: Long = 0, val place: String = ""
+)
 
 data class Alb(val name: String, val count: Int, val cover: Item)
 
@@ -83,9 +93,38 @@ object Api {
             val out = ArrayList<Item>(arr.length())
             for (i in 0 until arr.length()) {
                 val a = arr.getJSONArray(i)
-                out.add(Item(a.getString(0), a.getLong(1), a.getInt(2) == 1, a.optString(3, "Fotos")))
+                out.add(
+                    Item(
+                        a.getString(0), a.getLong(1), a.getInt(2) == 1, a.optString(3, "Fotos"),
+                        a.optLong(4, a.getLong(1)), a.optString(5, "")
+                    )
+                )
             }
             return out
+        }
+    }
+
+    fun fetchFavs(cfg: Config): Set<String> {
+        val req = Request.Builder().url("${cfg.url}/api/foto/fav?t=${cfg.token}").build()
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) return emptySet()
+            val arr = JSONObject(r.body!!.string()).getJSONArray("ids")
+            return (0 until arr.length()).map { arr.getString(it) }.toSet()
+        }
+    }
+
+    fun toggleFav(cfg: Config, id: String) {
+        val req = Request.Builder().url("${cfg.url}/api/foto/fav/$id?t=${cfg.token}")
+            .post(okhttp3.RequestBody.create(null, ByteArray(0))).build()
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) throw IOException("Favorit speichern fehlgeschlagen (${r.code})")
+        }
+    }
+
+    fun bytes(url: String): ByteArray? {
+        val req = Request.Builder().url(url).build()
+        client.newCall(req).execute().use { r ->
+            return if (r.isSuccessful) r.body?.bytes() else null
         }
     }
 
@@ -115,7 +154,8 @@ private val monthFmt = DateTimeFormatter.ofPattern("LLLL yyyy", Locale.GERMAN)
 private val dateFmt = DateTimeFormatter.ofPattern("EEEE, d. MMMM yyyy · HH:mm", Locale.GERMAN)
 
 /** Gruppiert die (schon nach Zeit sortierte) Liste nach Monat mit Überschriften. */
-fun buildEntries(items: List<Item>): List<Entry> {
+fun buildEntries(items: List<Item>, flat: Boolean = false): List<Entry> {
+    if (flat) return items.mapIndexed { i, it -> Entry.Photo(it, i) }
     val out = ArrayList<Entry>(items.size + 200)
     var last: YearMonth? = null
     val zone = ZoneId.systemDefault()
@@ -132,3 +172,26 @@ fun buildEntries(items: List<Item>): List<Entry> {
 
 fun formatDate(ts: Long): String =
     Instant.ofEpochSecond(ts).atZone(ZoneId.systemDefault()).format(dateFmt)
+
+
+/** Fotos, die an einem früheren Jahr am heutigen Tag entstanden sind. */
+fun memoriesOf(items: List<Item>): List<Item> {
+    val today = java.time.LocalDate.now()
+    val zone = ZoneId.systemDefault()
+    return items.filter {
+        val d = Instant.ofEpochSecond(it.ts).atZone(zone).toLocalDate()
+        d.monthValue == today.monthValue && d.dayOfMonth == today.dayOfMonth && d.year < today.year
+    }
+}
+
+/** Suche nach Albumname, Ort sowie Monat/Jahr (z. B. „juli 2019“); alle Wörter müssen passen. */
+fun searchOf(items: List<Item>, q: String): List<Item> {
+    val toks = q.lowercase(Locale.GERMAN).split(' ', ',').filter { it.isNotBlank() }
+    if (toks.isEmpty()) return emptyList()
+    val zone = ZoneId.systemDefault()
+    return items.filter { it ->
+        val hay = (it.album + " " + it.place + " " +
+            monthFmt.format(Instant.ofEpochSecond(it.ts).atZone(zone))).lowercase(Locale.GERMAN)
+        toks.all { t -> hay.contains(t) }
+    }
+}
