@@ -1,7 +1,7 @@
 name: "iCloud Foto-Backup"
-version: "0.8.5"
+version: "0.9.0"
 slug: "icloud_foto_backup"
-description: "Sichert iCloud-Alben nachts auf die WD My Cloud – löscht nie etwas, fügt nur hinzu"
+description: "Sichert iCloud-Alben nachts auf die 5-TB-Platte (oder WD My Cloud) – löscht nie etwas, fügt nur hinzu"
 url: "https://github.com/Pitbull19850119/Local-Toya-search-tool"
 arch:
   - amd64
@@ -15,10 +15,24 @@ panel_icon: mdi:image-multiple
 panel_title: "Foto-Backup"
 homeassistant_api: true
 apparmor: false
+udev: true
+devices:
+  - /dev/sdb
+  - /dev/sdb1
+  - /dev/sdb2
+  - /dev/sdc
+  - /dev/sdc1
+  - /dev/sdc2
+  - /dev/sdd
+  - /dev/sdd1
+  - /dev/sdd2
 privileged:
   - SYS_ADMIN
+  - SYS_RAWIO
   - DAC_READ_SEARCH
 options:
+  ziel_platte: true
+  platte_name: "Medien"
   apple_id: ""
   apple_password: ""
   wd_share: "//192.168.0.X/Public"
@@ -33,6 +47,8 @@ options:
     - "mobile_app_iphone"
   exclude_albums: []
 schema:
+  ziel_platte: bool
+  platte_name: str
   apple_id: email
   apple_password: password
   wd_share: str

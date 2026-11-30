@@ -267,6 +267,9 @@ def sync_job():
     worst = 0
     summary = []
     for name in folders:
+        if name == "Fotos" and o.get("fotos_von_platte", True):
+            s_log("„Fotos“: Quelle ist jetzt die 5-TB-Platte (iCloud-Backup schreibt dorthin) – Abgleich WD → 5 TB übersprungen")
+            continue
         src = os.path.join(wd, name).rstrip("/") + "/"
         if not os.path.isdir(src):
             s_log(f"„{name}“ auf der WD nicht gefunden – übersprungen"); continue

@@ -1,5 +1,5 @@
 name: "Platten-Werkzeug"
-version: "0.10.0"
+version: "0.10.1"
 slug: "platten_tool"
 description: "Festplatten: formatieren (nur nach Bestätigung), 1:1 kopieren, nächtlicher Abgleich WD → 5 TB (Fotos, Privat)"
 url: "https://github.com/Pitbull19850119/Local-Toya-search-tool"
@@ -39,6 +39,7 @@ backup_exclude:
   - "/data/fotocache"
 options:
   sync_aktiv: false
+  fotos_von_platte: true
   sync_uhrzeit: 5
   wd_share: "//192.168.0.41/Public"
   wd_ordner: "Fotos"
@@ -65,6 +66,7 @@ options:
     - "/Dokumente/"
 schema:
   sync_aktiv: bool
+  fotos_von_platte: bool
   sync_uhrzeit: "int(0,23)"
   wd_share: str
   wd_ordner: str

@@ -574,6 +574,14 @@ def remount():
     """Bindet die WD neu ein, wenn sie weg war (z. B. nach WD-Neustart)."""
     import subprocess
     subprocess.run(["umount", "-l", MOUNT], capture_output=True)
+    if OPT.get("ziel_platte"):
+        label = OPT.get("platte_name", "Medien") or "Medien"
+        out = subprocess.run(["lsblk", "-rno", "PATH,LABEL"], capture_output=True, text=True).stdout
+        dev = next((l.split()[0] for l in out.splitlines() if len(l.split()) > 1 and l.split()[1] == label), None)
+        if not dev:
+            return False
+        r = subprocess.run(["mount", dev, MOUNT], capture_output=True, timeout=60)
+        return r.returncode == 0 and wd_ok()
     cred = "/tmp/wdcred"
     with open(cred, "w") as f:
         f.write(f"username={OPT['wd_user']}\npassword={OPT['wd_password']}\n")
