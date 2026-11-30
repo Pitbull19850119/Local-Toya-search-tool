@@ -854,7 +854,7 @@ def _norm(name):
     return re.sub(r"[^a-z0-9]", "", stem), ext.lower().lstrip(".")
 
 
-def _fv_walk(root):
+def _fv_walk(root, skip_top=()):
     """Liefert (relpfad, größe) aller Dateien; überspringt Punkt-Dateien und Papierkörbe."""
     stack = [root]
     while stack:
@@ -868,7 +868,7 @@ def _fv_walk(root):
                 continue
             try:
                 if e.is_dir(follow_symlinks=False):
-                    if e.name.lower() not in FV_SKIP_DIRS:
+                    if e.name.lower() not in FV_SKIP_DIRS and not (d == root and e.name.lower() in skip_top):
                         stack.append(e.path)
                 elif e.is_file(follow_symlinks=False):
                     yield os.path.relpath(e.path, root), e.stat().st_size
@@ -876,7 +876,7 @@ def _fv_walk(root):
                 continue
 
 
-def fv_job(wd_sub="Fotos", ziel_sub="Fotos"):
+def fv_job():
     FV.update(state="läuft", lines=[], result=None)
 
     def lg(m):
@@ -886,47 +886,40 @@ def fv_job(wd_sub="Fotos", ziel_sub="Fotos"):
         lg("FEHLER: WD nicht einbindbar"); FV["state"] = "fehler"; return
     if not mount_label(opt().get("ziel_name", "Medien"), z_root):
         lg("FEHLER: 5-TB-Platte nicht gefunden"); FV["state"] = "fehler"; return
-    zr, wr = os.path.join(z_root, ziel_sub), os.path.join(wd_root, wd_sub)
-    lg("Lese 5 TB (Dateinamen + Größen) …")
-    idx, zn, zb = {}, 0, 0
-    for rel, size in _fv_walk(zr):
-        n, ext = _norm(os.path.basename(rel))
-        idx.setdefault(size, {}).setdefault(ext, []).append(n)
-        zn += 1; zb += size
-    lg(f"5 TB: {zn} Dateien, {zb / 1e9:.1f} GB. Lese WD …")
-    groups, wn = {}, 0
-    for rel, size in _fv_walk(wr):
-        parts = rel.split(os.sep)
-        if len(parts) == 1:
-            g = "(lose Dateien)"
-        elif parts[0].lower() == "icloud" and len(parts) > 2:
-            g = "iCloud/" + parts[1]
-        else:
-            g = parts[0]
-        n, ext = _norm(parts[-1])
-        cand = idx.get(size, {}).get(ext, [])
-        if n in cand:
-            kind = "gleich"
-        elif cand:
-            kind = "nur_groesse"   # gleiche Größe + Endung, anderer Name
-        else:
-            kind = "fehlt"
-        e = groups.setdefault(g, {"dateien": 0, "bytes": 0, "gleich": 0, "nur_groesse": 0, "fehlt": 0, "fehlt_liste": []})
-        e["dateien"] += 1; e["bytes"] += size; e[kind] += 1
-        if kind == "fehlt" and len(e["fehlt_liste"]) < 15:
-            e["fehlt_liste"].append(f"{parts[-1]} ({size} B)")
-        wn += 1
-        if wn % 20000 == 0:
-            lg(f"WD: {wn} Dateien verglichen …")
-    tot = {"dateien": 0, "gleich": 0, "nur_groesse": 0, "fehlt": 0}
-    for e in groups.values():
-        for k in tot:
-            tot[k] += e[k]
+    # WD-Ordner -> gleichnamiger Ordner auf der 5 TB. Fotos: ohne WD/Fotos/iCloud (das ist der neue iCloud-Download),
+    # verglichen wird der alte, von Hand angelegte Bestand.
+    areas = [("Fotos", "Fotos", ("icloud",)), ("Privat", "Privat", ()), ("Filme & Serien", "Filme & Serien", ())]
+    groups, tot = {}, {"dateien": 0, "gleich": 0, "nur_groesse": 0, "fehlt": 0}
+    for wd_sub, z_sub, skip in areas:
+        wr, zr = os.path.join(wd_root, wd_sub), os.path.join(z_root, z_sub)
+        if not os.path.isdir(wr):
+            lg(f"„{wd_sub}“ gibt es auf der WD nicht – übersprungen."); continue
+        lg(f"„{wd_sub}“: lese 5 TB …")
+        idx, zn = {}, 0
+        for rel, size in _fv_walk(zr):
+            n, ext = _norm(os.path.basename(rel))
+            idx.setdefault(size, {}).setdefault(ext, []).append(n); zn += 1
+        lg(f"„{wd_sub}“: 5 TB hat {zn} Dateien. Lese WD und vergleiche …")
+        wn = 0
+        for rel, size in _fv_walk(wr, skip):
+            parts = rel.split(os.sep)
+            g = wd_sub + "/" + (parts[0] if len(parts) > 1 else "(lose Dateien)")
+            n, ext = _norm(parts[-1])
+            cand = idx.get(size, {}).get(ext, [])
+            kind = "gleich" if n in cand else ("nur_groesse" if cand else "fehlt")
+            e = groups.setdefault(g, {"dateien": 0, "bytes": 0, "gleich": 0, "nur_groesse": 0, "fehlt": 0, "fehlt_liste": []})
+            e["dateien"] += 1; e["bytes"] += size; e[kind] += 1
+            tot["dateien"] += 1; tot[kind] += 1
+            if kind == "fehlt" and len(e["fehlt_liste"]) < 15:
+                e["fehlt_liste"].append(f"{parts[-1]} ({size} B)")
+            wn += 1
+            if wn % 20000 == 0:
+                lg(f"„{wd_sub}“: {wn} WD-Dateien verglichen …")
     unvoll = sorted(g for g, e in groups.items() if e["fehlt"])
     FV["result"] = {"summe": tot, "ordner_mit_luecken": unvoll,
-                    "urteil": ("ALLES VORHANDEN: jede Datei der WD liegt (Name+Größe oder Größe) auf der 5 TB."
+                    "urteil": ("ALLES VORHANDEN: jede Datei der WD (Fotos alt, Privat, Filme & Serien) liegt auf der 5 TB."
                                if not tot["fehlt"] else f"{tot['fehlt']} Dateien der WD fehlen auf der 5 TB in {len(unvoll)} Ordnern."),
-                    "ordner": {g: {k: v for k, v in e.items()} for g, e in sorted(groups.items())}}
+                    "ordner": dict(sorted(groups.items()))}
     try:
         json.dump(FV["result"], open("/data/fotos_vergleich.json", "w"), ensure_ascii=False, indent=1)
     except OSError:
