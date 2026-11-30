@@ -842,6 +842,116 @@ def index():
 
 
 import foto_server
+# ---------------------------------------------------------------- Fotos-Vergleich WD (alt) gegen 5 TB (nur lesen)
+FV = {"state": "idle", "lines": [], "result": None}
+FV_SKIP_DIRS = {"_papierkorb", "_gelöscht", ".fotocache", "@eadir", "$recycle.bin", "system volume information"}
+
+
+def _norm(name):
+    import unicodedata, re
+    stem, ext = os.path.splitext(name)
+    stem = unicodedata.normalize("NFKD", stem).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]", "", stem), ext.lower().lstrip(".")
+
+
+def _fv_walk(root):
+    """Liefert (relpfad, größe) aller Dateien; überspringt Punkt-Dateien und Papierkörbe."""
+    stack = [root]
+    while stack:
+        d = stack.pop()
+        try:
+            it = list(os.scandir(d))
+        except OSError:
+            continue
+        for e in it:
+            if e.name.startswith("."):
+                continue
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    if e.name.lower() not in FV_SKIP_DIRS:
+                        stack.append(e.path)
+                elif e.is_file(follow_symlinks=False):
+                    yield os.path.relpath(e.path, root), e.stat().st_size
+            except OSError:
+                continue
+
+
+def fv_job(wd_sub="Fotos", ziel_sub="Fotos"):
+    FV.update(state="läuft", lines=[], result=None)
+
+    def lg(m):
+        FV["lines"].append(f"{time.strftime('%d.%m. %H:%M:%S')}  {m}"); del FV["lines"][:-100]; print("FOTOVERGLEICH " + m, flush=True)
+    wd_root, z_root = "/mnt/wdfv", "/mnt/zielfv"
+    if not wd_mount(wd_root):
+        lg("FEHLER: WD nicht einbindbar"); FV["state"] = "fehler"; return
+    if not mount_label(opt().get("ziel_name", "Medien"), z_root):
+        lg("FEHLER: 5-TB-Platte nicht gefunden"); FV["state"] = "fehler"; return
+    zr, wr = os.path.join(z_root, ziel_sub), os.path.join(wd_root, wd_sub)
+    lg("Lese 5 TB (Dateinamen + Größen) …")
+    idx, zn, zb = {}, 0, 0
+    for rel, size in _fv_walk(zr):
+        n, ext = _norm(os.path.basename(rel))
+        idx.setdefault(size, {}).setdefault(ext, []).append(n)
+        zn += 1; zb += size
+    lg(f"5 TB: {zn} Dateien, {zb / 1e9:.1f} GB. Lese WD …")
+    groups, wn = {}, 0
+    for rel, size in _fv_walk(wr):
+        parts = rel.split(os.sep)
+        if len(parts) == 1:
+            g = "(lose Dateien)"
+        elif parts[0].lower() == "icloud" and len(parts) > 2:
+            g = "iCloud/" + parts[1]
+        else:
+            g = parts[0]
+        n, ext = _norm(parts[-1])
+        cand = idx.get(size, {}).get(ext, [])
+        if n in cand:
+            kind = "gleich"
+        elif cand:
+            kind = "nur_groesse"   # gleiche Größe + Endung, anderer Name
+        else:
+            kind = "fehlt"
+        e = groups.setdefault(g, {"dateien": 0, "bytes": 0, "gleich": 0, "nur_groesse": 0, "fehlt": 0, "fehlt_liste": []})
+        e["dateien"] += 1; e["bytes"] += size; e[kind] += 1
+        if kind == "fehlt" and len(e["fehlt_liste"]) < 15:
+            e["fehlt_liste"].append(f"{parts[-1]} ({size} B)")
+        wn += 1
+        if wn % 20000 == 0:
+            lg(f"WD: {wn} Dateien verglichen …")
+    tot = {"dateien": 0, "gleich": 0, "nur_groesse": 0, "fehlt": 0}
+    for e in groups.values():
+        for k in tot:
+            tot[k] += e[k]
+    unvoll = sorted(g for g, e in groups.items() if e["fehlt"])
+    FV["result"] = {"summe": tot, "ordner_mit_luecken": unvoll,
+                    "urteil": ("ALLES VORHANDEN: jede Datei der WD liegt (Name+Größe oder Größe) auf der 5 TB."
+                               if not tot["fehlt"] else f"{tot['fehlt']} Dateien der WD fehlen auf der 5 TB in {len(unvoll)} Ordnern."),
+                    "ordner": {g: {k: v for k, v in e.items()} for g, e in sorted(groups.items())}}
+    try:
+        json.dump(FV["result"], open("/data/fotos_vergleich.json", "w"), ensure_ascii=False, indent=1)
+    except OSError:
+        pass
+    FV["state"] = "fertig"
+    lg(f"FERTIG: {tot['dateien']} WD-Dateien: {tot['gleich']} gleich, {tot['nur_groesse']} nur Größe, {tot['fehlt']} fehlen.")
+    subprocess.run(["umount", z_root]); subprocess.run(["umount", wd_root])
+
+
+@app.route("/api/fotos_vergleich", methods=["POST"])
+def api_fotos_vergleich():
+    if FV["state"] == "läuft":
+        return {"ok": False, "err": "läuft bereits"}, 409
+    threading.Thread(target=fv_job, daemon=True).start()
+    return {"ok": True}
+
+
+@app.route("/api/fotos_vergleich_status")
+def api_fotos_vergleich_status():
+    r = FV.get("result") or {}
+    return {"state": FV["state"], "lines": FV["lines"][-8:], "summe": r.get("summe"), "urteil": r.get("urteil"),
+            "ordner_mit_luecken": r.get("ordner_mit_luecken"),
+            "details": {g: e for g, e in (r.get("ordner") or {}).items() if e["fehlt"]} if r else None}
+
+
 foto_server.init(app, opt, mount_label, wd_mount)
 threading.Thread(target=sync_scheduler, daemon=True).start()
 threading.Thread(target=hab_scheduler, daemon=True).start()
