@@ -509,6 +509,13 @@ def download_albums():
     idx = index_old()
     log(f"{sum(len(v) for v in idx.values())} alte Fotos gefunden.")
     done = STATE.setdefault("done2", {})
+    ziel = "platte:" + str(OPT.get("platte_name")) if OPT.get("ziel_platte") else "wd"
+    if STATE.get("ziel") != ziel:
+        # Ziel gewechselt (WD -> 5 TB): alte „fertig“-Vermerke gelten für das neue Ziel nicht.
+        log(f"Ziel gewechselt ({STATE.get('ziel')} -> {ziel}): alle Alben werden neu abgeglichen.")
+        done.clear()
+        STATE["ziel"] = ziel
+        save_state()
     week = 7 * 24 * 3600
     total = len(albums)
     for n, album in enumerate(albums, 1):
