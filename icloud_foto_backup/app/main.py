@@ -101,7 +101,7 @@ def notify(message, title="Foto-Backup", key=None, every_h=20):
 
 
 def in_window(now=None):
-    if STATE.get("run_now"):
+    if STATE.get("run_now") or OPT.get("immer_laufen", True):
         return True
     h = (now or datetime.now()).hour
     s, e = OPT["start_hour"], OPT["end_hour"]

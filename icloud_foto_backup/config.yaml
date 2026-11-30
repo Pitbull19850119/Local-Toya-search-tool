@@ -1,5 +1,5 @@
 name: "iCloud Foto-Backup"
-version: "0.9.0"
+version: "0.9.1"
 slug: "icloud_foto_backup"
 description: "Sichert iCloud-Alben nachts auf die 5-TB-Platte (oder WD My Cloud) – löscht nie etwas, fügt nur hinzu"
 url: "https://github.com/Pitbull19850119/Local-Toya-search-tool"
@@ -39,6 +39,7 @@ options:
   base_folder: "Fotos"
   wd_user: ""
   wd_password: ""
+  immer_laufen: true
   start_hour: 23
   end_hour: 4
   min_free_gb: 100
@@ -55,6 +56,7 @@ schema:
   base_folder: str
   wd_user: str
   wd_password: password
+  immer_laufen: "bool?"
   start_hour: "int(0,23)"
   end_hour: "int(0,23)"
   min_free_gb: "int(10,2000)"

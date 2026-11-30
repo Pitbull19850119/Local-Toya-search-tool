@@ -126,6 +126,7 @@ def main():
 
     cache = {}
     in_album = set()
+    album_by_size = {}  # Größe -> [Name ohne Endung], für die Doppelt-Prüfung
     total = ok = 0
     problems = []
     for n, (name, album) in enumerate(sorted(albums.items()), 1):
@@ -135,6 +136,7 @@ def main():
             in_album.add(p.id)
             for fname, size in expected(p):
                 total += 1
+                album_by_size.setdefault(size, []).append(ascii_stem(fname))
                 if present(folder, fname, size, cache):
                     ok += 1
                 else:
@@ -170,6 +172,26 @@ def main():
     if len(o_missing) > 500:
         lines.append(f"  … und {len(o_missing) - 500} weitere")
     say(f"   Ohne Album: {o_ok}/{o_total} vollständig.")
+
+    say("2b Doppelte: liegt ein Foto aus „Ohne Album“ auch in einem Album-Ordner? …")
+    dups = []
+    if os.path.isdir(OHNE):
+        for root, _d, files in os.walk(OHNE):
+            for f in files:
+                try:
+                    size = os.path.getsize(os.path.join(root, f))
+                except OSError:
+                    continue
+                stem = ascii_stem(f)
+                if any(stem.startswith(w) for w in album_by_size.get(size, [])):
+                    dups.append(os.path.relpath(os.path.join(root, f), WD_ROOT))
+    lines += ["", f"DOPPELTE: {len(dups)} Dateien in „Ohne Album“ liegen auch in einem Album."]
+    lines += [f"  ✗ {d}" for d in dups[:500]]
+    if len(dups) > 500:
+        lines.append(f"  … und {len(dups) - 500} weitere")
+    if not dups:
+        lines.append("  ✓ Keine Foto aus „Ohne Album“ ist zusätzlich in einem Album.")
+    say(f"   Doppelte in „Ohne Album“: {len(dups)}.")
 
     say("3/4 Papierkorb: jede Datei mit identischer Kopie (SHA-256) in iCloud/ abgleichen …")
     new_idx = {}
@@ -250,7 +272,13 @@ def main():
                    "noch Dateien mit identischer Kopie in iCloud/ und kann geleert werden.")
     else:
         verdict = "Papierkorb kann gefahrlos geleert werden – jede Datei liegt identisch in iCloud/."
-    lines += ["", "ERGEBNIS: " + verdict]
+    icloud_ok = (not problems) and (not o_missing)
+    gesamt = ("iCloud-Sicherung KOMPLETT: alle Alben und alle Fotos ohne Album liegen vollständig auf der Platte."
+              if icloud_ok else
+              f"iCloud-Sicherung UNVOLLSTÄNDIG: {len(problems)} Alben mit Lücken, {len(o_missing)} Fotos ohne Album fehlen.")
+    gesamt += (" Keine Doppelten." if not dups else f" {len(dups)} Doppelte in „Ohne Album“ (siehe Liste).")
+    lines += ["", "GESAMT: " + gesamt, "ERGEBNIS Papierkorb: " + verdict]
+    say("GESAMT: " + gesamt)
     with open(REPORT, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     say(f"   Papierkorb: {t_ok}/{t_total} identisch in iCloud/, "
