@@ -828,6 +828,15 @@ def verify_now():
     return redirect("./")
 
 
+@app.route("/bericht")
+def bericht():
+    try:
+        with open(os.path.join(WD_ROOT, "Pruefbericht.txt"), encoding="utf-8") as f:
+            return f.read(), 200, {"Content-Type": "text/plain; charset=utf-8"}
+    except OSError as e:
+        return str(e), 404
+
+
 @app.route("/api/status")
 def api_status():
     return jsonify({k: STATE.get(k) for k in ("last_run", "last_error", "needs_code", "progress", "verify")})
