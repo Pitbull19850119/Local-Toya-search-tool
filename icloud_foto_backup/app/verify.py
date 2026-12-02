@@ -58,7 +58,7 @@ def folder_index(folder, cache):
                 full = os.path.join(folder, f)
                 if os.path.isfile(full):
                     idx.setdefault(os.path.getsize(full), []).append(
-                        os.path.splitext(f)[0].lower())
+                        ascii_stem(f))
         cache[folder] = idx
     return cache[folder]
 
