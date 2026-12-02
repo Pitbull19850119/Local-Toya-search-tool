@@ -522,6 +522,12 @@ def download_albums():
         done.pop("Frontex - Wien - Juli 2022", None)
         STATE["fix092"] = True
         save_state()
+    if not STATE.get("fix093"):
+        # Prüfung 02.12.: 263 Fotos ohne Album + 1 Albumdatei fehlen – nochmal holen.
+        done.pop("__ohne_album__", None)
+        done.pop("Frontex - Wien - Juli 2022", None)
+        STATE["fix093"] = True
+        save_state()
     week = 7 * 24 * 3600
     total = len(albums)
     for n, album in enumerate(albums, 1):
