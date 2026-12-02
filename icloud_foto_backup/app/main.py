@@ -516,6 +516,12 @@ def download_albums():
         done.clear()
         STATE["ziel"] = ziel
         save_state()
+    if not STATE.get("fix092"):
+        # „Ohne Album“ war fälschlich als fertig vermerkt (Pause am Zeitfenster) – neu holen.
+        done.pop("__ohne_album__", None)
+        done.pop("Frontex - Wien - Juli 2022", None)
+        STATE["fix092"] = True
+        save_state()
     week = 7 * 24 * 3600
     total = len(albums)
     for n, album in enumerate(albums, 1):
@@ -611,9 +617,10 @@ def run_ohne_album(idx):
     log("„Ohne Album“: Fotos, die in keinem Album liegen …")
     STATE["progress"] = "Ohne Album"
     args = ["python3", "-u", "/app/ohne_album.py", dest]
-    if not STATE.get("run_now"):
+    if not STATE.get("run_now") and not OPT.get("immer_laufen", True):
         args += [str(OPT["end_hour"]), str(OPT["start_hour"])]
     ok = False
+    paused = False
     rest = []
     proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL, text=True)
@@ -621,12 +628,14 @@ def run_ohne_album(idx):
         line = line.rstrip()
         if line.startswith("OHNE-ALBUM"):
             log(line.replace("OHNE-ALBUM", "  Ohne Album"))
-            if line.startswith("OHNE-ALBUM FERTIG") or line.startswith("OHNE-ALBUM PAUSE"):
+            if line.startswith("OHNE-ALBUM FERTIG"):
                 ok = True
+            elif line.startswith("OHNE-ALBUM PAUSE"):
+                paused = True   # Pause ist NICHT fertig – sonst wird „Ohne Album“ fälschlich als erledigt vermerkt
         elif line:
             rest = (rest + [line])[-15:]
     proc.wait()
-    if not ok:
+    if not ok and not paused:
         log(f"  Ohne Album FEHLGESCHLAGEN (Exit-Code {proc.returncode}):")
         for line in rest:
             log("    " + line)
