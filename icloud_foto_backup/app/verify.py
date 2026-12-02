@@ -69,6 +69,15 @@ def present(folder, filename, size, cache):
     return any(s.startswith(want) for s in folder_index(folder, cache).get(size, []))
 
 
+def present_name(folder, filename, size, cache):
+    """Nur Name passt (Größe weicht ab) oder iCloud meldet 0 Bytes."""
+    if size == 0:
+        want = ascii_stem(filename)
+        return any(s.startswith(want) for ss in folder_index(folder, cache).values() for s in ss)
+    want = ascii_stem(filename)
+    return any(s.startswith(want) for ss in folder_index(folder, cache).values() for s in ss)
+
+
 def expected(photo):
     """[(Dateiname, Größe)] für Original und ggf. Live-Photo-Video."""
     out = []
@@ -128,6 +137,8 @@ def main():
     in_album = set()
     album_by_size = {}  # Größe -> [Name ohne Endung], für die Doppelt-Prüfung
     total = ok = 0
+    soft_total = 0
+    soft_list = []
     problems = []
     for n, (name, album) in enumerate(sorted(albums.items()), 1):
         folder = os.path.join(ICLOUD_ROOT, safe_name(name))
@@ -139,6 +150,9 @@ def main():
                 album_by_size.setdefault(size, []).append(ascii_stem(fname))
                 if present(folder, fname, size, cache):
                     ok += 1
+                elif present_name(folder, fname, size, cache):
+                    soft_total += 1
+                    soft_list.append(f"{name}/{fname} ({size} Bytes laut iCloud)")
                 else:
                     missing.append(f"{fname} ({size} Bytes)")
         if missing:
@@ -157,6 +171,7 @@ def main():
     say("2/4 Fotos ohne Album …")
     o_total = o_ok = 0
     o_missing = []
+    o_soft = []
     for p in photos.all:
         if p.id in in_album:
             continue
@@ -165,13 +180,16 @@ def main():
             o_total += 1
             if present(folder, fname, size, cache):
                 o_ok += 1
+            elif present_name(folder, fname, size, cache):
+                o_soft.append(f"{p.created.year}/{fname} ({size} Bytes laut iCloud)")
             else:
                 o_missing.append(f"{p.created.year}/{fname} ({size} Bytes)")
-    lines += ["", f"OHNE ALBUM: {o_total} Dateien erwartet, {o_ok} vollständig vorhanden."]
+    lines += ["", f"OHNE ALBUM: {o_total} Dateien erwartet, {o_ok} exakt vorhanden, "
+              f"{len(o_soft)} mit Name vorhanden aber abweichender Größe, {len(o_missing)} wirklich fehlend."]
     lines += [f"  ✗ {m}" for m in o_missing[:500]]
     if len(o_missing) > 500:
         lines.append(f"  … und {len(o_missing) - 500} weitere")
-    say(f"   Ohne Album: {o_ok}/{o_total} vollständig.")
+    say(f"   Ohne Album: {o_ok}/{o_total} exakt, {len(o_soft)} nur Name (Größe weicht ab), {len(o_missing)} fehlen.")
 
     say("2b Doppelte: liegt ein Foto aus „Ohne Album“ auch in einem Album-Ordner? …")
     dups = []
@@ -272,10 +290,14 @@ def main():
                    "noch Dateien mit identischer Kopie in iCloud/ und kann geleert werden.")
     else:
         verdict = "Papierkorb kann gefahrlos geleert werden – jede Datei liegt identisch in iCloud/."
+    lines += ["", f"GRÖSSE WEICHT AB (Datei mit gleichem Namen liegt da): Alben {soft_total}, Ohne Album {len(o_soft)}."]
+    lines += [f"  ~ {m}" for m in (soft_list + o_soft)[:600]]
     icloud_ok = (not problems) and (not o_missing)
     gesamt = ("iCloud-Sicherung KOMPLETT: alle Alben und alle Fotos ohne Album liegen vollständig auf der Platte."
               if icloud_ok else
               f"iCloud-Sicherung UNVOLLSTÄNDIG: {len(problems)} Alben mit Lücken, {len(o_missing)} Fotos ohne Album fehlen.")
+    if icloud_ok and (soft_total or o_soft):
+        gesamt += f" Davon {soft_total + len(o_soft)} Dateien mit abweichender Größe (Name vorhanden, siehe Bericht)."
     gesamt += (" Keine Doppelten." if not dups else f" {len(dups)} Doppelte in „Ohne Album“ (siehe Liste).")
     lines += ["", "GESAMT: " + gesamt, "ERGEBNIS Papierkorb: " + verdict]
     say("GESAMT: " + gesamt)
