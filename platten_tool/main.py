@@ -421,8 +421,78 @@ def api_wd_list():
     return {"ok": True, "ordner": out}
 
 
+
+SKIPF = "/data/wd_defekt.json"
+
+
+def wd_copy_safe(src, dst, src_root, lg):
+    """Merge-Kopie Datei für Datei: Hängt die WD bei einer Datei (kein Fortschritt > 180 s), wird sie
+    übersprungen, notiert und nach dem WD-Neustart mit der nächsten weitergemacht."""
+    try:
+        bad = json.load(open(SKIPF))
+    except Exception:
+        bad = []
+    miss = subprocess.run(["rsync", "-rn", "--ignore-existing", "--out-format=%n", src, dst],
+                          capture_output=True, text=True).stdout.split("\n")
+    miss = [x for x in miss if x and not x.endswith("/") and x not in bad]
+    lg(f"{len(miss)} Dateien zu kopieren ({len(bad)} bekannte defekte werden übersprungen)")
+    WDC["defekt"] = bad
+    t0, n = time.time(), 0
+    for rel in miss:
+        if WDC["stop"]:
+            return 0, True
+        sp, dp = os.path.join(src, rel), os.path.join(dst, rel)
+        tmp = dp + ".wdtmp"
+        os.makedirs(os.path.dirname(dp), exist_ok=True)
+        p = subprocess.Popen(["rsync", "-lt", "--no-perms", "--no-owner", "--no-group", sp, tmp],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        last_sz, last_ch = -1, time.time()
+        hung = False
+        while p.poll() is None:
+            time.sleep(5)
+            try:
+                sz = os.path.getsize(tmp)
+            except OSError:
+                sz = 0
+            if sz != last_sz:
+                last_sz, last_ch = sz, time.time()
+            elif time.time() - last_ch > 180:
+                hung = True
+                p.kill()
+                break
+        if hung or p.returncode not in (0, None):
+            if hung:
+                lg(f"HÄNGT/ABGESTÜRZT: {rel} – übersprungen")
+            else:
+                lg(f"FEHLER ({p.returncode}): {rel} – übersprungen")
+            bad.append(rel); WDC["defekt"] = bad
+            json.dump(bad, open(SKIPF, "w"), ensure_ascii=False, indent=1)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            if hung:
+                subprocess.run(["umount", "-l", src_root])
+                ok = False
+                for _ in range(60):
+                    time.sleep(30)
+                    if wd_mount(src_root):
+                        ok = True; break
+                if not ok:
+                    lg("WD kommt nicht wieder – Abbruch (beim nächsten Start geht es weiter)")
+                    return 1, True
+                lg("WD wieder eingebunden – weiter")
+            continue
+        os.replace(tmp, dp)
+        n += 1
+        if time.time() - t0 > 120 * (WDC.get("_k", 0) + 1):
+            WDC["_k"] = WDC.get("_k", 0) + 1
+            lg(f"Fortschritt: {n}/{len(miss)} Dateien")
+    return 0, False
+
+
 def wd_copy_job(folders, dest_sub, stop_hour, merge=False):
-    WDC.update(state="läuft", lines=[], result=None, stop=False)
+    WDC.update(state="läuft", lines=[], result=None, stop=False, mount_err="")
     def lg(m):
         WDC["lines"].append(f"{time.strftime('%d.%m. %H:%M:%S')}  {m}"); del WDC["lines"][:-200]; print("WDCOPY " + m, flush=True)
     src_root, dst_root = "/mnt/wdcopy", "/mnt/wdziel"
@@ -446,6 +516,15 @@ def wd_copy_job(folders, dest_sub, stop_hour, merge=False):
             conf = [x for x in conf if x and not x.endswith("/")]
             WDC["konflikte"] = conf[:200]
             lg(f"{len(conf)} gleichnamige Dateien mit anderer Größe – werden NICHT überschrieben (Liste in konflikte)")
+        if merge:
+            rc, stopped = wd_copy_safe(src, dst, src_root, lg)
+            if stopped:
+                lg("PAUSIERT/ABGEBROCHEN – beim nächsten Start geht es nahtlos weiter"); WDC["state"] = "pausiert"; break
+            diff = subprocess.run(["rsync", "-rn", "--size-only", "--out-format=%n", "--ignore-existing", src, dst], capture_output=True, text=True).stdout.split("\n")
+            missing = [x for x in diff if x and not x.endswith("/")]
+            results.append({"ordner": f, "rsync": rc, "fehlend": len(missing), "defekt": len(WDC.get("defekt", []))})
+            lg(f"„{f}“ fertig: fehlend {len(missing)}, davon nicht lesbar {len(WDC.get('defekt', []))} (Liste in defekt)")
+            continue
         p = subprocess.Popen(["rsync", "-rlt", "--no-perms", "--no-owner", "--no-group", "--partial",
                               "--info=progress2"] + (["--ignore-existing"] if merge else []) + [src, dst], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         last, buf, stopped = 0, "", False
