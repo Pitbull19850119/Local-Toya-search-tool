@@ -236,74 +236,53 @@ def s_log(msg):
 
 
 def sync_job():
+    """Nächtlich: 5-TB-Platte → WD (Fotos, Privat). Nur hinzufügen/aktualisieren, auf der WD wird NIE gelöscht."""
     o = opt()
     SYNC["state"] = "läuft"
-    wd, dst = "/mnt/wdsync", "/mnt/syncziel"
-    os.makedirs(wd, exist_ok=True)
-    cred = "/tmp/wdcred"
-    with open(cred, "w") as f:
-        f.write(f"username={o.get('wd_user','')}\npassword={o.get('wd_password','')}\n")
-    os.chmod(cred, 0o600)
-    ok_mount = False
-    if os.path.ismount(wd):
-        ok_mount = True
-    else:
-        for v in ("3.0", "2.1", "2.0"):
-            r = subprocess.run(["mount", "-t", "cifs", o.get("wd_share"), wd, "-o",
-                                f"credentials={cred},vers={v},ro,iocharset=utf8,soft,echo_interval=10"],
-                               capture_output=True, text=True, timeout=90)
-            if r.returncode == 0:
-                ok_mount = True
-                break
-    os.remove(cred)
-    if not ok_mount:
-        s_log("WD nicht erreichbar – neuer Versuch in 15 min"); SYNC["state"] = "warte"; return False
-    if not mount_label(o.get("ziel_name", "Medien"), dst):
-        s_log("Zielplatte nicht gefunden"); subprocess.run(["umount", wd]); SYNC["state"] = "fehler"
-        notify("Die 5-TB-Platte wurde nicht gefunden – Foto-Abgleich ausgefallen."); return True
-    folders = o.get("sync_ordner") or [o.get("wd_ordner", "Fotos")]
+    wd, src_root = "/mnt/wdsync", "/mnt/syncquelle"
     day = time.strftime("%Y-%m-%d")
-    keep_days = int(o.get("geloescht_tage", 30))
-    worst = 0
-    summary = []
+    if SYNC.get("tag") != day:
+        SYNC["tag"], SYNC["versuche"] = day, 0
+    SYNC["versuche"] += 1
+    ok_mount = wd_mount(wd, ro=False)
+    if not ok_mount:
+        s_log(f"WD nicht erreichbar/Anmeldung fehlgeschlagen ({WDC.get('mount_err','')[:80]}) – Versuch {SYNC['versuche']}/6")
+        SYNC["state"] = "warte"
+        if SYNC["versuche"] >= 6:
+            notify("Sicherung 5 TB → WD: WD heute nicht erreichbar (6 Versuche).", "WD-Sicherung")
+            return True
+        return False
+    if not mount_label(o.get("ziel_name", "Medien"), src_root):
+        s_log("5-TB-Platte nicht gefunden"); subprocess.run(["umount", "-l", wd]); SYNC["state"] = "fehler"
+        notify("Die 5-TB-Platte wurde nicht gefunden – WD-Sicherung ausgefallen.", "WD-Sicherung")
+        return True
+    folders = o.get("sync_ordner") or ["Fotos", "Privat"]
+    worst, summary = 0, []
     for name in folders:
-        if name == "Fotos" and o.get("fotos_von_platte", True):
-            s_log("„Fotos“: Quelle ist jetzt die 5-TB-Platte (iCloud-Backup schreibt dorthin) – Abgleich WD → 5 TB übersprungen")
-            continue
-        src = os.path.join(wd, name).rstrip("/") + "/"
+        src = os.path.join(src_root, name).rstrip("/") + "/"
         if not os.path.isdir(src):
-            s_log(f"„{name}“ auf der WD nicht gefunden – übersprungen"); continue
-        tgt = os.path.join(dst, name).rstrip("/") + "/"
-        trash = os.path.join(dst, "_Gelöscht", name, day)
+            s_log(f"„{name}“ auf der 5 TB nicht gefunden – übersprungen"); continue
+        tgt = os.path.join(wd, name).rstrip("/") + "/"
         os.makedirs(tgt, exist_ok=True)
-        s_log(f"Abgleich WD/{name} → 5 TB/{name} (Gelöschtes nach _Gelöscht/{name}/{day})")
-        r = subprocess.run(["rsync", "-rlt", "--no-perms", "--no-owner", "--no-group", "--delete",
-                            "--backup", f"--backup-dir={trash}", "--exclude=_Papierkorb/",
-                            "--stats", src, tgt], capture_output=True, text=True)
+        s_log(f"Sicherung 5 TB/{name} → WD/{name} (nichts wird gelöscht)")
+        r = subprocess.run(["rsync", "-rlt", "--no-perms", "--no-owner", "--no-group", "--timeout=180",
+                            "--exclude=_Papierkorb/", "--exclude=_Gelöscht/", "--stats", src, tgt],
+                           capture_output=True, text=True)
         stats = {k: v for k, v in (l.split(":", 1) for l in r.stdout.splitlines() if ":" in l)}
         nfiles = stats.get("Number of regular files transferred", "?").strip()
-        ndel = stats.get("Number of deleted files", "0").strip()
-        s_log(f"{name}: rsync-Code {r.returncode}, {nfiles} neu/geändert, {ndel} nach _Gelöscht")
-        summary.append(f"{name}: {nfiles} neu, {ndel} gelöscht")
+        s_log(f"{name}: rsync-Code {r.returncode}, {nfiles} neu/geändert")
+        summary.append(f"{name}: {nfiles} neu")
         if r.returncode not in (0, 24):
             worst = r.returncode
             s_log("Fehler: " + r.stderr.strip()[-300:])
-        base = os.path.join(dst, "_Gelöscht", name)
-        if os.path.isdir(base):
-            for d in os.listdir(base):
-                try:
-                    age = (time.time() - time.mktime(time.strptime(d, "%Y-%m-%d"))) / 86400
-                except ValueError:
-                    continue
-                if age > keep_days:
-                    subprocess.run(["rm", "-rf", os.path.join(base, d)])
-                    s_log(f"_Gelöscht/{name}/{d} älter als {keep_days} Tage – entfernt")
-    if worst:
-        notify(f"Abgleich WD → 5 TB mit Fehler (Code {worst}). " + "; ".join(summary))
-    r = type("R", (), {"returncode": worst})()
-    subprocess.run(["sync"]); subprocess.run(["umount", dst]); subprocess.run(["umount", wd])
+    subprocess.run(["sync"]); subprocess.run(["umount", "-l", src_root]); subprocess.run(["umount", "-l", wd])
     SYNC["last"] = time.strftime("%Y-%m-%d %H:%M")
-    SYNC["state"] = "fertig" if r.returncode in (0, 24) else "fehler"
+    if worst:
+        SYNC["state"] = "fehler"
+        notify(f"Sicherung 5 TB → WD mit Fehler (Code {worst}). " + "; ".join(summary), "WD-Sicherung")
+        return SYNC["versuche"] >= 6
+    SYNC["state"] = "fertig"
+    notify("Sicherung 5 TB → WD fertig. " + "; ".join(summary), "WD-Sicherung")
     return True
 
 
