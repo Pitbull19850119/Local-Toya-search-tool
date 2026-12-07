@@ -293,16 +293,37 @@ def sync_job():
         tgt = os.path.join(wd, name).rstrip("/") + "/"
         os.makedirs(tgt, exist_ok=True)
         s_log(f"Sicherung 5 TB/{name} → WD/{name} (nichts wird gelöscht)")
-        pr = subprocess.Popen(["rsync", "-rlt", "--no-perms", "--no-owner", "--no-group", "--timeout=180",
-                               "--exclude=_Papierkorb/", "--exclude=_Gelöscht/", "--stats", "--info=progress2", src, tgt],
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        lines_out, last_log = [], 0
-        for ln in pr.stdout:
-            lines_out.append(ln.rstrip("\n"))
-            if "%" in ln and time.time() - last_log > 120:
-                last_log = time.time(); s_log(f"{name}: Fortschritt " + " ".join(ln.split()[:4]))
-        err = pr.stderr.read()
-        pr.wait()
+        beob = {"t": time.time(), "tot": False}
+        for runde in range(1, 6):  # bei Stillstand (WD hängt) rsync beenden, WD neu einhängen, weitermachen
+            beob["t"], beob["tot"] = time.time(), False
+            pr = subprocess.Popen(["rsync", "-rlt", "--no-perms", "--no-owner", "--no-group", "--timeout=180",
+                                   "--exclude=_Papierkorb/", "--exclude=_Gelöscht/", "--stats", "--info=progress2", src, tgt],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+            def wache(pr=pr, beob=beob):
+                while pr.poll() is None:
+                    time.sleep(30)
+                    if time.time() - beob["t"] > 420 and pr.poll() is None:
+                        beob["tot"] = True
+                        pr.kill()
+                        return
+            threading.Thread(target=wache, daemon=True).start()
+            lines_out, last_log = [], 0
+            for ln in pr.stdout:
+                beob["t"] = time.time()
+                lines_out.append(ln.rstrip("\n"))
+                if "%" in ln and time.time() - last_log > 120:
+                    last_log = time.time(); s_log(f"{name}: Fortschritt " + " ".join(ln.split()[:4]))
+            err = pr.stderr.read()
+            pr.wait()
+            if not beob["tot"]:
+                break
+            s_log(f"{name}: Stillstand erkannt (7 Min ohne Daten) – WD wird neu eingehängt, Runde {runde}/5")
+            subprocess.run(["umount", "-l", wd]); time.sleep(20)
+            for _ in range(20):
+                if wd_mount(wd, ro=False):
+                    break
+                time.sleep(30)
         r = type("R", (), {"returncode": pr.returncode, "stdout": "\n".join(lines_out), "stderr": err})()
         stats = {k: v for k, v in (l.split(":", 1) for l in r.stdout.splitlines() if ":" in l and "%" not in l)}
         nfiles = stats.get("Number of regular files transferred", "?").strip()
