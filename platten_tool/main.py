@@ -256,7 +256,18 @@ def sync_job():
         s_log("5-TB-Platte nicht gefunden"); subprocess.run(["umount", "-l", wd]); SYNC["state"] = "fehler"
         notify("Die 5-TB-Platte wurde nicht gefunden – WD-Sicherung ausgefallen.", "WD-Sicherung")
         return True
-    folders = o.get("sync_ordner") or ["Fotos", "Privat"]
+    folders = list(o.get("sync_ordner") or ["Fotos", "Privat"])
+    # HA-Sicherungen: /backup (nur lesen) → 5 TB/HA-Backup (nur hinzufügen), danach mit nach WD
+    try:
+        if os.path.isdir("/backup") and os.listdir("/backup"):
+            hb = os.path.join(src_root, "HA-Backup"); os.makedirs(hb, exist_ok=True)
+            rb = subprocess.run(["rsync", "-t", "--no-perms", "--no-owner", "--no-group", "--ignore-existing",
+                                 "--include=*.tar", "--exclude=*", "/backup/", hb + "/"], capture_output=True, text=True)
+            s_log(f"HA-Sicherungen → 5 TB/HA-Backup: rsync-Code {rb.returncode}, {len([f for f in os.listdir(hb) if f.endswith('.tar')])} Dateien dort")
+            if "HA-Backup" not in folders:
+                folders.append("HA-Backup")
+    except Exception as ex:  # noqa: BLE001
+        s_log(f"HA-Backup-Kopie fehlgeschlagen: {ex}")
     worst, summary = 0, []
     for name in folders:
         src = os.path.join(src_root, name).rstrip("/") + "/"
