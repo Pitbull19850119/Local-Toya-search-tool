@@ -265,10 +265,18 @@ def sync_job():
         tgt = os.path.join(wd, name).rstrip("/") + "/"
         os.makedirs(tgt, exist_ok=True)
         s_log(f"Sicherung 5 TB/{name} → WD/{name} (nichts wird gelöscht)")
-        r = subprocess.run(["rsync", "-rlt", "--no-perms", "--no-owner", "--no-group", "--timeout=180",
-                            "--exclude=_Papierkorb/", "--exclude=_Gelöscht/", "--stats", src, tgt],
-                           capture_output=True, text=True)
-        stats = {k: v for k, v in (l.split(":", 1) for l in r.stdout.splitlines() if ":" in l)}
+        pr = subprocess.Popen(["rsync", "-rlt", "--no-perms", "--no-owner", "--no-group", "--timeout=180",
+                               "--exclude=_Papierkorb/", "--exclude=_Gelöscht/", "--stats", "--info=progress2", src, tgt],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        lines_out, last_log = [], 0
+        for ln in pr.stdout:
+            lines_out.append(ln.rstrip("\n"))
+            if "%" in ln and time.time() - last_log > 120:
+                last_log = time.time(); s_log(f"{name}: Fortschritt " + " ".join(ln.split()[:4]))
+        err = pr.stderr.read()
+        pr.wait()
+        r = type("R", (), {"returncode": pr.returncode, "stdout": "\n".join(lines_out), "stderr": err})()
+        stats = {k: v for k, v in (l.split(":", 1) for l in r.stdout.splitlines() if ":" in l and "%" not in l)}
         nfiles = stats.get("Number of regular files transferred", "?").strip()
         s_log(f"{name}: rsync-Code {r.returncode}, {nfiles} neu/geändert")
         summary.append(f"{name}: {nfiles} neu")
