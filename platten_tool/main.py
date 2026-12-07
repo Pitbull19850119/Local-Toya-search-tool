@@ -235,6 +235,20 @@ def s_log(msg):
     print("SYNC " + msg, flush=True)
 
 
+HA_BACKUP_ANZAHL = 60  # ca. zwei Monate bei einer Sicherung pro Nacht
+
+
+def ha_aufraeumen(ordner):
+    """Nur im Ordner HA-Backup: die 60 neuesten .tar behalten, ältere entfernen."""
+    try:
+        t = sorted([f for f in os.listdir(ordner) if f.endswith(".tar")],
+                   key=lambda f: os.path.getmtime(os.path.join(ordner, f)), reverse=True)
+        for f in t[HA_BACKUP_ANZAHL:]:
+            os.remove(os.path.join(ordner, f)); s_log(f"HA-Backup alt entfernt: {f}")
+    except Exception as ex:  # noqa: BLE001
+        s_log(f"HA-Backup-Aufräumen fehlgeschlagen: {ex}")
+
+
 def sync_job():
     """Nächtlich: 5-TB-Platte → WD (Fotos, Privat). Nur hinzufügen/aktualisieren, auf der WD wird NIE gelöscht."""
     o = opt()
@@ -261,8 +275,11 @@ def sync_job():
     try:
         if os.path.isdir("/backup") and os.listdir("/backup"):
             hb = os.path.join(src_root, "HA-Backup"); os.makedirs(hb, exist_ok=True)
-            rb = subprocess.run(["rsync", "-t", "--no-perms", "--no-owner", "--no-group", "--ignore-existing",
-                                 "--include=*.tar", "--exclude=*", "/backup/", hb + "/"], capture_output=True, text=True)
+            neu = sorted([f for f in os.listdir("/backup") if f.endswith(".tar")],
+                         key=lambda f: os.path.getmtime(os.path.join("/backup", f)), reverse=True)[:HA_BACKUP_ANZAHL]
+            rb = subprocess.run(["rsync", "-t", "--no-perms", "--no-owner", "--no-group", "--ignore-existing"]
+                                + [os.path.join("/backup", f) for f in neu] + [hb + "/"], capture_output=True, text=True)
+            ha_aufraeumen(hb)
             s_log(f"HA-Sicherungen → 5 TB/HA-Backup: rsync-Code {rb.returncode}, {len([f for f in os.listdir(hb) if f.endswith('.tar')])} Dateien dort")
             if "HA-Backup" not in folders:
                 folders.append("HA-Backup")
@@ -294,6 +311,8 @@ def sync_job():
         if r.returncode not in (0, 24):
             worst = r.returncode
             s_log("Fehler: " + r.stderr.strip()[-300:])
+    if not worst and os.path.isdir(os.path.join(wd, "HA-Backup")):
+        ha_aufraeumen(os.path.join(wd, "HA-Backup"))
     subprocess.run(["sync"]); subprocess.run(["umount", "-l", src_root]); subprocess.run(["umount", "-l", wd])
     SYNC["last"] = time.strftime("%Y-%m-%d %H:%M")
     if worst:
