@@ -1,0 +1,55 @@
+<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Zuhause</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#0b0e13;color:#e8ecf2;font:20px system-ui,sans-serif}
+header{display:flex;justify-content:space-between;align-items:center;padding:14px 22px;background:#121722}
+h1{margin:0;font-size:24px}#st{font-size:16px;opacity:.7}
+main{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;padding:16px}
+section{background:#171d2a;border-radius:16px;padding:16px}section h2{margin:0 0 12px;font-size:18px;opacity:.75;font-weight:600}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button{min-height:72px;border:0;border-radius:14px;background:#252e42;color:#fff;font-size:20px;padding:8px}
+button:active{background:#3b4a6b}button.on{background:#2e6ad6}button.warn{background:#a8402f}
+.img{width:100%;border-radius:12px;margin-bottom:10px;background:#000;min-height:120px}
+#login{max-width:560px;margin:60px auto;padding:20px}input{width:100%;font-size:20px;padding:14px;margin:8px 0;border-radius:10px;border:1px solid #444;background:#111;color:#fff}
+.t{display:flex;justify-content:space-between;align-items:center;margin:8px 0}.t button{min-height:56px;min-width:56px}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+</style></head><body>
+<div id="login" hidden><h1>Zuhause verbinden</h1>
+<p>HA-Adresse (Nabu Casa) und Langzeit-Zugriffstoken. Wird nur in diesem Browser gespeichert.</p>
+<input id="u" placeholder="https://xxxx.ui.nabu.casa"><input id="k" placeholder="Langzeit-Zugriffstoken" type="password"><button onclick="saveLogin()" style="width:100%">Verbinden</button></div>
+<div id="app" hidden><header><h1>🏠 Zuhause</h1><span id="st">…</span></header><main>
+<section><h2>Haustür &amp; Alarm</h2><div class="g">
+<button id="lk" onclick="lockToggle()">Haustür</button><button id="al">Alarm</button></div>
+<div class="t"><span>Kamin-Modus</span><button id="kamin" onclick="svc('input_boolean','toggle','input_boolean.heizung_kamin_modus')">–</button></div>
+<div class="t"><span>Alle Heizungen abwesend</span><button onclick="svc('script','turn_on','script.heizung_abwesend_manuell')">Aus</button></div></section>
+<section><h2>Licht &amp; Szenen</h2><div class="g" id="sc"></div></section>
+<section><h2>Kameras</h2><img class="img" id="c1"><img class="img" id="c2"></section>
+</main></div>
+<script>
+const SC=[["Licht an Wohnzimmer","scene.licht_an"],["Licht aus","scene.licht_aus"],["Alle Lichter aus","scene.alle_lichter_aus"],["Kino Abend","scene.kino_abend"],["Sofa an","scene.sofa_an"],["Sofa aus","scene.sofa_aus"],["Esstisch an","scene.esstisch_licht_an"],["Esstisch aus","scene.esstisch_licht_aus"],["Terrasse ein","scene.terrasse_ein"],["Terrasse aus","scene.terrasse_aus"],["Ambiente ein","scene.ambiente_licht_ein"],["Ambiente aus","scene.ambiente_aus"]];
+const CAMS=["camera.haustur_snapshot","camera.garage_snapshot"];
+let ws,id=1,cb={},S={};const $=x=>document.getElementById(x);
+const cfg=()=>{try{return JSON.parse(localStorage.zh||"null")}catch(e){return null}};
+function saveLogin(){let u=$("u").value.trim().replace(/\/$/,"");try{localStorage.zh=JSON.stringify({u,k:$("k").value.trim()})}catch(e){}start()}
+function send(m,f){m.id=id++;if(f)cb[m.id]=f;ws.send(JSON.stringify(m))}
+function svc(d,s,e,data){send({type:"call_service",domain:d,service:s,target:{entity_id:e},service_data:data||{}})}
+function lockToggle(){const s=S["lock.g30_lock"];if(!s)return;if(s.state=="locked"){if(confirm("Haustür öffnen?"))svc("lock","unlock","lock.g30_lock")}else svc("lock","lock","lock.g30_lock")}
+function draw(){const l=S["lock.g30_lock"],a=S["alarm_control_panel.egardia_alarm_panel"],k=S["input_boolean.heizung_kamin_modus"];
+if(l){$("lk").textContent="Haustür: "+(l.state=="locked"?"🔒 zu":"🔓 offen");$("lk").className=l.state=="locked"?"":"warn"}
+if(a)$("al").textContent="Alarm: "+({armed_away:"scharf (abwesend)",armed_home:"scharf (zuhause)",disarmed:"aus"}[a.state]||a.state);
+if(k){$("kamin").textContent=k.state=="on"?"AN":"AUS";$("kamin").className=k.state=="on"?"on":""}}
+function cams(){CAMS.forEach((c,i)=>send({type:"auth/sign_path",path:"/api/camera_proxy/"+c},r=>{if(r.success)$("c"+(i+1)).src=cfg().u+r.result.path}))}
+function start(){const c=cfg();if(!c){$("login").hidden=false;$("app").hidden=true;return}
+$("login").hidden=true;$("app").hidden=false;$("st").textContent="verbinde…";
+ws=new WebSocket(c.u.replace(/^http/,"ws")+"/api/websocket");
+ws.onmessage=ev=>{const m=JSON.parse(ev.data);
+if(m.type=="auth_required")ws.send(JSON.stringify({type:"auth",access_token:c.k}));
+else if(m.type=="auth_invalid"){try{delete localStorage.zh}catch(e){}start()}
+else if(m.type=="auth_ok"){$("st").textContent="verbunden";
+send({type:"get_states"},r=>{r.result.forEach(s=>S[s.entity_id]=s);draw();cams()});
+send({type:"subscribe_events",event_type:"state_changed"});setInterval(()=>ws.readyState==1&&cams(),8000)}
+else if(m.type=="event"){const d=m.event.data;if(d.new_state){S[d.entity_id]=d.new_state;draw()}}
+else if(m.id&&cb[m.id]){cb[m.id](m);delete cb[m.id]}};
+ws.onclose=()=>{$("st").textContent="getrennt – neu verbinden…";setTimeout(start,4000)}}
+$("sc").innerHTML=SC.map(([n,e])=>`<button onclick="svc('scene','turn_on','${e}')">${n}</button>`).join("");
+start();
+</script></body></html>
